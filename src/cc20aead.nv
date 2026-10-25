@@ -36,6 +36,7 @@
 use std.bytes
 use chacha20
 use cc20bytes
+use cc20err
 
 // ── Sizes ────────────────────────────────────────────────────────────
 

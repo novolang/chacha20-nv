@@ -104,8 +104,9 @@ pieces. `apply_into` answers how many bytes it wrote; `advance` moves the
 keystream position by that many bytes and hands back the new state.
 
 ```novo
-let n  = cc20aead.apply_into(st, chunk, dst)!   // bytes written
-let st = cc20aead.advance(st, n)                // where the keystream is now
+fn step(st: Cc20State, chunk: Bytes, var dst: Cursor) -> Result<Cc20State, Cc20Error> []
+    let n = cc20aead.apply_into(st, chunk, var dst)!   // bytes written
+    return Ok(cc20aead.advance(st, n))                 // where the keystream is now
 ```
 
 The two facts a streaming cipher has to keep straight — how much went out, and
