@@ -5,6 +5,10 @@ All notable changes to chacha20-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.0.5 — 2026-10-25
+
+The changelog now records 0.0.3 and 0.0.4.  0.0.3 (cut from the 0.0.1 README text by mistake) and 0.0.4 (the README of 0.0.2 restored) together added the `use` line for every sibling module a file names (E2033, E2003), shipped the API tests with the `var` marker (E2050) on every argument a callee writes through, and made the streaming example in the README a function that compiles.  No signature changed.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.
