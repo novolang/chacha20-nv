@@ -1,140 +1,276 @@
-// cc20aead_tests.nv — the AEAD, against RFC 8439 § 2.8.2, and the two
-// refusals that are the package's security surface.
-//
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: chacha20-nv.<module>.<fn>`.
-// That is the expected result until the bodies land.
+// cc20aead_tests.nv — the stream cipher over a caller's buffer and the
+// AEAD of RFC 8439 section 2.8, with the refusals that are the
+// package's security surface.
 
 use std.bytes
 use std.test
-use cc20aead
+use chacha20
 use cc20bytes
+use cc20aead
 use cc20err
 
-// § 2.8.2's inputs, written once.
+fn hex(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+// Section 2.8.2's inputs.
 fn vector_key() -> Bytes
-    bytes.from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f") ?? bytes.zeros(32)
+    hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
 
 fn vector_nonce() -> Bytes
-    bytes.from_hex("070000004041424344454647") ?? bytes.zeros(12)
+    hex("070000004041424344454647")
 
 fn vector_aad() -> Bytes
-    bytes.from_hex("50515253c0c1c2c3c4c5c6c7") ?? bytes.zeros(12)
+    hex("50515253c0c1c2c3c4c5c6c7")
 
 fn vector_plaintext() -> Bytes
     bytes.from_str("Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.")
 
+// Section 2.8.2's output: the ciphertext, then the tag
+// 1ae10b594f09e26a7e902ecbd0600691.
+fn vector_sealed() -> Str
+    "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b61161ae10b594f09e26a7e902ecbd0600691"
+
+fn ok_or(r: Result<Int, Cc20Error>, d: Int) -> Int
+    match r
+        Ok(n)  => n
+        Err(_) => d
+
+fn refusal_text(r: Result<Int, Cc20Error>) -> Str
+    match r
+        Ok(n)  => "accepted ${n}"
+        Err(e) => cc20err.describe(e)
+
+@test
+fn test_the_sizes_are_the_standards() [io]
+    test.assert_eq(cc20aead.CC20P_TAG_BYTES, 16)
+    test.assert_eq(cc20aead.CC20P_NONCE_BYTES, 12)
+    test.assert_eq(cc20aead.CC20P_KEY_BYTES, 32)
+    test.assert_eq(cc20aead.CC20P_MAX_MESSAGE_BYTES, 274877906880)
+
 @test
 fn test_seal_is_rfc_8439_section_2_8_2() [io]
-    test.case("114 bytes of plaintext, 12 of additional data")
     let pt = vector_plaintext()
     test.assert_eq(bytes.len(pt), 114)
     test.assert_eq(cc20aead.seal_len(114), 130)
-
     var c = bytes.cursor_le(bytes.zeros(130))
     match cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), pt, var c)
         Ok(n)  =>
             test.assert_eq(n, 130)
             let out = c.finish()
-            test.case("the ciphertext's first eight bytes, § 2.8.2")
-            test.assert_eq_str(bytes.to_hex(bytes.slice(out, 0, 8)), "d31a8d34648e60db")
-            test.case("the tag is the LAST sixteen bytes, § 2.8.2")
-            test.assert_eq_str(bytes.to_hex(bytes.slice(out, 114, 130)),
-                               "1ae10b594f09e26a7e902ecbd0600691")
+            test.case("the ciphertext and the tag, byte for byte")
+            test.assert_eq_str(bytes.to_hex(out), vector_sealed())
         Err(_) => test.fail("a correctly sized buffer was refused")
+
+@test
+fn test_seal_writes_after_the_cursor_position() [io]
+    var c = bytes.cursor_le(bytes.zeros(133))
+    c.skip(3)
+    match cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), vector_plaintext(), var c)
+        Ok(_)  => test.assert_eq_str(bytes.to_hex(bytes.slice(c.finish(), 3, 133)), vector_sealed())
+        Err(_) => test.fail("a buffer with room was refused")
 
 @test
 fn test_open_undoes_seal() [io]
-    test.case("round trip")
-    var c = bytes.cursor_le(bytes.zeros(cc20aead.seal_len(3)))
-    let pt = bytes.from_str("abc")
-    match cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), pt, var c)
+    var c = bytes.cursor_le(bytes.zeros(130))
+    match cc20aead.open(vector_key(), vector_nonce(), vector_aad(), hex(vector_sealed()), var c)
         Ok(n)  =>
-            test.assert_eq(n, 19)
-            var d = bytes.cursor_le(bytes.zeros(3))
-            match cc20aead.open(vector_key(), vector_nonce(), vector_aad(), c.finish(), var d)
-                Ok(m)  =>
-                    test.assert_eq(m, 3)
-                    test.assert_eq_str(bytes.to_hex(d.finish()), bytes.to_hex(pt))
-                Err(_) => test.fail("what seal wrote, open refused")
-        Err(_) => test.fail("a correctly sized buffer was refused")
-
-@test
-fn test_a_flipped_bit_anywhere_is_refused() [io]
-    test.case("a changed ciphertext byte is not authentic")
-    var c = bytes.cursor_le(bytes.zeros(cc20aead.seal_len(3)))
-    match cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), bytes.from_str("abc"), var c)
-        Ok(_)  =>
-            let sealed = c.finish()
-            let bad = bytes.set_u8(bytes.copy_into(bytes.zeros(19), 0, sealed, 0, 19), 0, 0xff)
-            var d = bytes.cursor_le(bytes.zeros(3))
-            match cc20aead.open(vector_key(), vector_nonce(), vector_aad(), bad, var d)
-                Ok(_)  => test.fail("a changed ciphertext opened")
-                Err(e) =>
-                    match e
-                        Cc20TagMismatch => test.assert(true)
-                        _               => test.fail("a changed ciphertext should be a tag mismatch")
-        Err(_) => test.fail("a correctly sized buffer was refused")
-
-    test.case("changed ADDITIONAL DATA is not authentic either — that is what `aad` is for")
-    var e = bytes.cursor_le(bytes.zeros(cc20aead.seal_len(3)))
-    match cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), bytes.from_str("abc"), var e)
-        Ok(_)  =>
-            var f = bytes.cursor_le(bytes.zeros(3))
-            match cc20aead.open(vector_key(), vector_nonce(), bytes.zeros(12), e.finish(), var f)
-                Ok(_)  => test.fail("a changed aad opened")
-                Err(_) => test.assert(true)
-        Err(_) => test.fail("a correctly sized buffer was refused")
-
-@test
-fn test_a_failed_open_says_nothing_and_writes_nothing() [io]
-    test.case("`Cc20TagMismatch` carries no position, no count and no partial plaintext")
-    var d = bytes.cursor_le(bytes.zeros(3))
-    match cc20aead.open(vector_key(), vector_nonce(), vector_aad(), bytes.zeros(19), var d)
-        Ok(_)  => test.fail("nineteen zero bytes are not a valid sealed message")
-        Err(_) =>
-            // The buffer is exactly as it was handed in.
-            test.assert_eq_str(bytes.to_hex(d.finish()), "000000")
-            test.assert_eq(d.pos(), 0)
-
-@test
-fn test_a_short_ciphertext_is_refused_as_short_and_not_as_a_forgery() [io]
-    test.case("fewer than sixteen bytes is not even a tag")
-    match cc20aead.open_len(15)
-        Ok(_)  => test.fail("fifteen bytes cannot carry a tag")
-        Err(e) =>
-            match e
-                Cc20CiphertextTooShort(got, want) =>
-                    test.assert_eq(got, 15)
-                    test.assert_eq(want, 16)
-                _                                 => test.fail("the refusal should name both numbers")
-
-    test.case("sixteen bytes is an empty message with its tag")
-    match cc20aead.open_len(16)
+            test.assert_eq(n, 114)
+            test.assert_eq_str(bytes.to_hex(c.finish()),
+                bytes.to_hex(vector_plaintext()) + "00000000000000000000000000000000")
+        Err(_) => test.fail("what the standard sealed, open refused")
+    test.case("an empty message with additional data")
+    var e = bytes.cursor_le(bytes.zeros(16))
+    test.assert_eq(ok_or(cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), bytes.zeros(0), var e), 0), 16)
+    var d = bytes.cursor_le(bytes.zeros(0))
+    match cc20aead.open(vector_key(), vector_nonce(), vector_aad(), e.finish(), var d)
         Ok(n)  => test.assert_eq(n, 0)
-        Err(_) => test.fail("sixteen bytes is a valid empty sealed message")
+        Err(_) => test.fail("an empty sealed message was refused")
 
-    test.case("the two length functions agree both ways")
-    match cc20aead.open_len(cc20aead.seal_len(114))
+@test
+fn test_seal_refuses_before_it_writes() [io]
+    let pt = bytes.from_str("abc")
+    test.case("a key of the wrong width")
+    var a = bytes.cursor_le(bytes.zeros(19))
+    test.assert_eq_str(refusal_text(cc20aead.seal(bytes.zeros(31), vector_nonce(), vector_aad(), pt, var a)),
+                       "the key is 31 bytes, want 32")
+    test.assert_eq(a.pos(), 0)
+    test.case("a nonce of the wrong width")
+    test.assert_eq_str(refusal_text(cc20aead.seal(vector_key(), bytes.zeros(24), vector_aad(), pt, var a)),
+                       "the nonce is 24 bytes, want 12")
+    test.assert_eq(a.pos(), 0)
+    test.case("a buffer one byte short")
+    var b = bytes.cursor_le(bytes.zeros(18))
+    test.assert_eq_str(refusal_text(cc20aead.seal(vector_key(), vector_nonce(), vector_aad(), pt, var b)),
+                       "the output buffer has 18 bytes left, want 19")
+    test.assert_eq(b.pos(), 0)
+    test.assert_eq_str(bytes.to_hex(b.finish()), "000000000000000000000000000000000000")
+
+@test
+fn test_open_refuses_what_is_not_authentic_and_writes_nothing() [io]
+    let sealed = hex(vector_sealed())
+    test.case("a flipped ciphertext bit")
+    var a = bytes.cursor_le(bytes.zeros(114))
+    let bad = bytes.set_u8(bytes.clone(sealed), 5, 0x00)
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), vector_aad(), bad, var a)),
+                       "the tag does not match")
+    test.assert_eq(a.pos(), 0)
+    test.assert_eq_str(bytes.to_hex(bytes.slice(a.finish(), 0, 4)), "00000000")
+    test.case("a flipped tag bit")
+    var b = bytes.cursor_le(bytes.zeros(114))
+    let badtag = bytes.set_u8(bytes.clone(sealed), 129, 0x92)
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), vector_aad(), badtag, var b)),
+                       "the tag does not match")
+    test.case("different additional data")
+    var c = bytes.cursor_le(bytes.zeros(114))
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), hex("50515253c0c1c2c3c4c5c6c8"), sealed, var c)),
+                       "the tag does not match")
+    test.case("a different nonce")
+    var d = bytes.cursor_le(bytes.zeros(114))
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), hex("070000004041424344454648"), vector_aad(), sealed, var d)),
+                       "the tag does not match")
+    test.case("a different key")
+    var e = bytes.cursor_le(bytes.zeros(114))
+    test.assert_eq_str(refusal_text(cc20aead.open(bytes.zeros(32), vector_nonce(), vector_aad(), sealed, var e)),
+                       "the tag does not match")
+    test.case("a truncated message")
+    var f = bytes.cursor_le(bytes.zeros(114))
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), vector_aad(), bytes.slice(sealed, 0, 129), var f)),
+                       "the tag does not match")
+
+@test
+fn test_open_refuses_a_call_made_wrong() [io]
+    let sealed = hex(vector_sealed())
+    test.case("key and nonce widths")
+    var a = bytes.cursor_le(bytes.zeros(114))
+    test.assert_eq_str(refusal_text(cc20aead.open(bytes.zeros(33), vector_nonce(), vector_aad(), sealed, var a)),
+                       "the key is 33 bytes, want 32")
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), bytes.zeros(11), vector_aad(), sealed, var a)),
+                       "the nonce is 11 bytes, want 12")
+    test.case("fewer than 16 bytes have no tag")
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), vector_aad(), bytes.zeros(15), var a)),
+                       "the ciphertext is 15 bytes, want at least 16 for the tag")
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), vector_aad(), bytes.zeros(0), var a)),
+                       "the ciphertext is 0 bytes, want at least 16 for the tag")
+    test.case("a buffer one byte short for the plaintext")
+    var b = bytes.cursor_le(bytes.zeros(113))
+    test.assert_eq_str(refusal_text(cc20aead.open(vector_key(), vector_nonce(), vector_aad(), sealed, var b)),
+                       "the output buffer has 113 bytes left, want 114")
+    test.assert_eq(b.pos(), 0)
+
+@test
+fn test_seal_len_and_open_len_price_the_tag() [io]
+    test.assert_eq(cc20aead.seal_len(0), 16)
+    test.assert_eq(cc20aead.seal_len(114), 130)
+    test.assert_eq(ok_or(cc20aead.open_len(16), -1), 0)
+    test.assert_eq(ok_or(cc20aead.open_len(130), -1), 114)
+    match cc20aead.open_len(15)
+        Ok(_)  => test.fail("15 bytes have no room for a tag")
+        Err(e) => test.assert_eq_str(cc20err.describe(e), "the ciphertext is 15 bytes, want at least 16 for the tag")
+
+@test
+fn test_apply_into_is_rfc_8439_section_2_4_2() [io]
+    let key = hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    let st = cc20bytes.state_from(key, hex("000000000000004a00000000"), 1)
+    var c = bytes.cursor_le(bytes.zeros(114))
+    match cc20aead.apply_into(st, vector_plaintext(), var c)
         Ok(n)  => test.assert_eq(n, 114)
-        Err(_) => test.fail("seal_len's answer should be openable")
+        Err(_) => test.fail("refused")
+    test.assert_eq_str(bytes.to_hex(c.finish()),
+        "6e2e359a2568f98041ba0728dd0d6981e97e7aec1d4360c20a27afccfd9fae0bf91b65c5524733ab8f593dabcd62b3571639d624e65152ab8f530c359f0861d807ca0dbf500d6a6156a38e088a22b65e52bc514d16ccf806818ce91ab77937365af90bbf74a35be6b40b8eedf2785e42874d")
+    test.case("the state is not moved")
+    test.assert_eq(chacha20.counter(st), 1)
 
 @test
-fn test_the_two_kinds_of_error_are_told_apart() [io]
-    test.case("a tag mismatch is a security event")
-    test.assert(cc20err.is_authentication_failure(Cc20TagMismatch))
-    test.case("a wrong key width is a bug in the program")
-    test.assert(cc20err.is_authentication_failure(Cc20KeyLengthWrong(16, 32)) == false)
-    test.assert(cc20err.is_authentication_failure(Cc20OutputTooSmall(3, 2)) == false)
-
-@test
-fn test_the_message_ceiling_is_refused_rather_than_wrapped() [io]
-    test.case("2^38 - 64 is the most one key and nonce may cover")
-    test.assert_eq(cc20aead.CC20P_MAX_MESSAGE_BYTES, 274877906880)
-    test.case("`advance` past the ceiling is a caller who ignored a refusal")
-    // `apply_into` refuses before it writes, so `advance` never has to.
+fn test_apply_into_stops_at_the_counter_ceiling() [io]
+    test.case("the last block under the counter is allowed")
+    let last = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 0xFFFFFFFF)
+    var a = bytes.cursor_le(bytes.zeros(64))
+    test.assert_eq(ok_or(cc20aead.apply_into(last, bytes.zeros(64), var a), -1), 64)
+    test.case("one byte more would reuse block 0 and is refused whole")
+    var b = bytes.cursor_le(bytes.zeros(65))
+    test.assert_eq_str(refusal_text(cc20aead.apply_into(last, bytes.zeros(65), var b)),
+                       "the message is 65 bytes, the limit under one key and nonce is 64")
+    test.assert_eq(b.pos(), 0)
+    test.case("an empty source writes nothing, whatever the counter")
+    let one = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 1)
     var c = bytes.cursor_le(bytes.zeros(1))
-    match cc20aead.apply_into(cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 4294967295),
-                              bytes.from_str("ab"), var c)
-        Ok(_)  => test.fail("a message past the counter's ceiling was accepted")
-        Err(_) => test.assert(true)
+    test.assert_eq_str(refusal_text(cc20aead.apply_into(one, bytes.zeros(0), var c)), "accepted 0")
+
+@test
+fn test_apply_into_refuses_a_buffer_that_is_too_small() [io]
+    let st = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 1)
+    var c = bytes.cursor_le(bytes.zeros(9))
+    test.assert_eq_str(refusal_text(cc20aead.apply_into(st, bytes.zeros(10), var c)),
+                       "the output buffer has 9 bytes left, want 10")
+    test.assert_eq(c.pos(), 0)
+
+@test
+fn test_keystream_into_is_apply_into_over_zeros() [io]
+    let st = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 0)
+    var c = bytes.cursor_le(bytes.zeros(70))
+    match cc20aead.keystream_into(st, 70, var c)
+        Ok(n)  => test.assert_eq(n, 70)
+        Err(_) => test.fail("refused")
+    test.assert_eq_str(bytes.to_hex(bytes.slice(c.finish(), 0, 16)), "76b8e0ada0f13d90405d6ae55386bd28")
+    test.case("n of 0 or less writes nothing")
+    var d = bytes.cursor_le(bytes.zeros(4))
+    test.assert_eq(ok_or(cc20aead.keystream_into(st, 0, var d), -1), 0)
+    test.assert_eq(ok_or(cc20aead.keystream_into(st, -9, var d), -1), 0)
+    test.assert_eq(d.pos(), 0)
+
+@test
+fn test_advance_counts_whole_blocks() [io]
+    let st = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 1)
+    test.assert_eq(chacha20.counter(cc20aead.advance(st, 0)), 1)
+    test.assert_eq(chacha20.counter(cc20aead.advance(st, 1)), 2)
+    test.assert_eq(chacha20.counter(cc20aead.advance(st, 64)), 2)
+    test.assert_eq(chacha20.counter(cc20aead.advance(st, 65)), 3)
+    test.assert_eq(chacha20.counter(cc20aead.advance(st, -5)), 1)
+    test.case("the block after a partial one is not reused")
+    var a = bytes.cursor_le(bytes.zeros(100))
+    var b = bytes.cursor_le(bytes.zeros(100))
+    let first = ok_or(cc20aead.apply_into(st, bytes.zeros(10), var a), 0)
+    let st2 = cc20aead.advance(st, first)
+    test.assert_eq(chacha20.counter(st2), 2)
+    test.assert_eq(cc20aead.blocks_for(0), 0)
+    test.assert_eq(cc20aead.blocks_for(-1), 0)
+    test.assert_eq(cc20aead.blocks_for(1), 1)
+    test.assert_eq(cc20aead.blocks_for(64), 1)
+    test.assert_eq(cc20aead.blocks_for(65), 2)
+    test.assert_eq(cc20aead.blocks_for(128), 2)
+    test.case("a seek: block k alone")
+    test.assert_eq(ok_or(cc20aead.apply_into(cc20aead.advance(st, 128), bytes.zeros(1), var b), -1), 1)
+
+@test
+fn test_poly_key_for_is_rfc_8439_section_2_6_2() [io]
+    let k = cc20aead.poly_key_for(vector_key(), hex("000000000001020304050607"), bytes.zeros(32))
+    test.assert_eq_str(bytes.to_hex(k), "8ad5a08b905f81cc815040274ab29471a833b637e3fd0da508dbb8e2fdd1a646")
+    test.case("a short out is extended, a long one keeps its tail, neither is modified")
+    let short = bytes.zeros(4)
+    test.assert_eq_str(bytes.to_hex(cc20aead.poly_key_for(vector_key(), hex("000000000001020304050607"), short)),
+                       "8ad5a08b905f81cc815040274ab29471a833b637e3fd0da508dbb8e2fdd1a646")
+    test.assert_eq_str(bytes.to_hex(short), "00000000")
+    let long = cc20aead.poly_key_for(vector_key(), hex("000000000001020304050607"), hex("00") + bytes.zeros(40))
+    test.assert_eq_str(bytes.to_hex(bytes.slice(long, 32, 41)), "000000000000000000")
+
+@test
+fn test_mac_aead_pads_each_half_and_ends_with_the_lengths() [io]
+    let pk = cc20aead.poly_key_for(vector_key(), vector_nonce(), bytes.zeros(32))
+    let sealed = hex(vector_sealed())
+    test.case("section 2.8.2's tag over its additional data and ciphertext")
+    let t = cc20aead.mac_aead(pk, vector_aad(), bytes.slice(sealed, 0, 114), bytes.zeros(16))
+    test.assert_eq_str(bytes.to_hex(t), "1ae10b594f09e26a7e902ecbd0600691")
+    test.case("a whole-block additional data and an empty ciphertext need no padding")
+    let a = cc20aead.mac_aead(pk, bytes.zeros(16), bytes.zeros(0), bytes.zeros(16))
+    let b = cc20aead.mac_aead(pk, bytes.zeros(0), bytes.zeros(0), bytes.zeros(16))
+    test.assert(a != b)
+    test.case("a short out is extended")
+    test.assert_eq(bytes.len(cc20aead.mac_aead(pk, bytes.zeros(0), bytes.zeros(0), bytes.zeros(2))), 16)
+
+@test
+fn test_tag_matches_compares_the_whole_tag() [io]
+    let t = hex("1ae10b594f09e26a7e902ecbd0600691")
+    test.assert(cc20aead.tag_matches(t, hex("1ae10b594f09e26a7e902ecbd0600691")))
+    test.assert(not cc20aead.tag_matches(t, hex("1ae10b594f09e26a7e902ecbd0600690")))
+    test.assert(not cc20aead.tag_matches(t, hex("1be10b594f09e26a7e902ecbd0600691")))
+    test.assert(not cc20aead.tag_matches(t, hex("1ae10b594f09e26a7e902ecbd06006")))

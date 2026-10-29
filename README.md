@@ -7,11 +7,6 @@ novo-lang, along with XChaCha20-Poly1305, the variant with a 192-bit nonce
 described in
 [draft-irtf-cfrg-xchacha](https://datatracker.ietf.org/doc/draft-irtf-cfrg-xchacha/).
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared with
-its full signature, but every body is a `todo()` that panics when called. The
-package is published so its design can be reviewed and depended on before it is
-implemented. Version 0.1.0 will be the first working release.
-
 ## What ChaCha20-Poly1305 is
 
 A *stream cipher* turns a key and a nonce into a long pseudorandom byte string,
@@ -39,10 +34,10 @@ Decryption checks the tag first and returns nothing if it does not match.
 | Longest message under one key and nonce | 274877906880 bytes (2³⁸ − 64) | the same |
 
 ChaCha20 has no substitution table and no data-dependent array index anywhere in
-its round function, which is what makes it the cipher to reach for on a
-processor with no AES instructions: an nRF52 peripheral, a hardware wallet, a
-RISC-V core in a sensor, and equally a server that would rather have one cipher
-whose timing does not depend on a cache.
+its round function, which makes it the cipher to reach for on a processor with
+no AES instructions: a microcontroller, a hardware wallet, a RISC-V core in a
+sensor, and equally a server that would rather have one cipher whose timing does
+not depend on a cache.
 
 ## Install
 
@@ -58,13 +53,13 @@ use cc20aead
 
 fn protect(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, Cc20Error>
     var out = bytes.cursor_le(bytes.zeros(cc20aead.seal_len(bytes.len(plaintext))))
-    let n = cc20aead.seal(key, nonce, aad, plaintext, out)!
+    let n = cc20aead.seal(key, nonce, aad, plaintext, var out)!
     Ok(bytes.slice(out.finish(), 0, n))
 ```
 
 `seal_len` gives the exact size the output needs, the caller owns the buffer,
-and the tag is the last sixteen bytes of what comes back. Nothing in this
-package allocates a result.
+and the tag is the last sixteen bytes of what comes back. `open` takes those
+bytes, the same key, nonce and additional data, and writes the plaintext.
 
 Build and test with:
 
@@ -72,10 +67,6 @@ Build and test with:
 novo pkg build
 novo test
 ```
-
-Today `novo test` fails on purpose: every test reaches a
-`not implemented: chacha20-nv.<module>.<fn>` panic. The tests are the
-specification the implementation will have to satisfy.
 
 ## What the package contains
 
@@ -86,10 +77,7 @@ specification the implementation will have to satisfy.
 | `cc20bytes` | The boundary between `Bytes` and words: the width checks, the constructors, and the functions that write a block or a chunk into a cursor. | no |
 | `cc20aead` | ChaCha20-Poly1305 over buffers: `seal`, `open`, the keystream functions, and the sizing helpers `seal_len` and `open_len`. | no |
 | `cc20x` | XChaCha20-Poly1305 over buffers: `xseal`, `xopen`, the subkey step and the 24-byte nonce check. | no |
-| `cc20err` | The error type `Cc20Error`, its message, and the two questions `describe` and `is_authentication_failure`. | — |
-
-Six public types, 58 public functions, 15 public constants and one trait
-implementation.
+| `cc20err` | The error type `Cc20Error`, its message, and the two questions `describe` and `is_authentication_failure`. | no |
 
 ## How to choose an entry point
 
@@ -104,17 +92,20 @@ pieces. `apply_into` answers how many bytes it wrote; `advance` moves the
 keystream position by that many bytes and hands back the new state.
 
 ```novo
-fn step(st: Cc20State, chunk: Bytes, var dst: Cursor) -> Result<Cc20State, Cc20Error> []
+fn step(st: Cc20State, chunk: Bytes, var dst: Cursor) -> Result<Cc20State, Cc20Error>
     let n = cc20aead.apply_into(st, chunk, var dst)!   // bytes written
-    return Ok(cc20aead.advance(st, n))                 // where the keystream is now
+    Ok(cc20aead.advance(st, n))                        // where the keystream is now
 ```
 
-The two facts a streaming cipher has to keep straight — how much went out, and
-where the keystream is — are two values on two lines. Because `advance` is a
-separate function, a caller can also move the state *without producing output*,
+The two facts a streaming cipher has to keep straight, how much went out and
+where the keystream is, are two values on two lines. Because `advance` is a
+separate function, a caller can also move the state without producing output,
 which is what seeking into the middle of an encrypted file needs.
-`with_counter(st, k)` starts at block `k` of the keystream with nothing before
-it computed.
+`chacha20.with_counter(st, k)` starts at block `k` of the keystream with nothing
+before it computed.
+
+`advance` rounds the byte count up to whole blocks, because a partial block
+consumed a whole block of keystream and the next call must not reuse it.
 
 **Firmware calls `chacha20` and `poly1305` directly.** See "Running on a
 microcontroller".
@@ -130,138 +121,145 @@ microcontroller".
    a collision becomes real at about 2⁴⁸ messages, which a busy service reaches.
    Either keep a counter that survives restarts, replicas and restored backups,
    or use the 24-byte nonce, where the same bound is 2⁹⁶ and nothing reaches it.
-   That is the whole reason XChaCha20 exists.
 3. **This package cannot choose a nonce for you.** It draws no randomness and
    keeps no counter. The key, the nonce and the block counter all arrive as
    arguments.
-4. **At most 274877906880 bytes — 2³⁸ − 64, which is 256 GiB less one block —
+4. **At most 274877906880 bytes, which is 2³⁸ − 64 or 256 GiB less one block,
    may be encrypted under one key and nonce.** Past that the block counter wraps
    and the keystream repeats. `apply_into` refuses with
    `Cc20MessageTooLong(got, limit)` before it writes anything, which is why
    `advance` cannot fail. A caller with more data than that needs a second
-   nonce, which is what age-nv's chunking does.
+   nonce.
 5. **A failed `open` says nothing but `Cc20TagMismatch`, and writes nothing to
    the caller's buffer.** No partial plaintext is produced and no detail about
    where the mismatch was is reported.
 6. **Size the output buffer with `seal_len` or `open_len` first.** A buffer with
    fewer bytes left than the call needs is `Cc20OutputTooSmall(want, have)`.
    `open` on fewer than 16 bytes is `Cc20CiphertextTooShort(got, want)`, since
-   there is not even a tag there.
+   there is not even a tag there. Every refusal happens before the first byte is
+   written.
 7. **The width checks are separate functions.** `cc20bytes.check_key`,
    `cc20bytes.check_nonce` and `cc20x.check_xnonce` each answer `?Cc20Error`.
-   Every function a program ordinarily calls — `seal`, `open`, `xseal`, `xopen`
-   — performs them itself, so the only way to reach an unchecked constructor is
-   to call it deliberately.
+   `seal`, `open`, `xseal` and `xopen` perform them. The constructors
+   `cc20bytes.state_from`, `cc20bytes.poly_from` and `cc20x.xstate` do not
+   refuse: they zero-extend a short key or nonce and ignore the excess of a long
+   one.
+8. **The functions that fill a buffer answer a copy.** `cc20bytes.mac_into`,
+   `cc20aead.poly_key_for`, `cc20aead.mac_aead` and `cc20x.subkey` take an `out`
+   buffer and answer a copy of it with the result at offset 0. `out` itself is
+   not modified, and an `out` shorter than the result is extended with zero
+   bytes.
+9. **A Poly1305 state holds no partial block.** `poly1305.absorb` takes whole
+   sixteen-byte blocks. The last partial block of a message goes to
+   `poly1305.absorb_last` with its length. In the AEAD construction the last
+   partial block of the additional data and of the ciphertext is padded with
+   zero bytes and absorbed with `absorb`, which is what `cc20aead.mac_aead`
+   does.
 
-A word on the shape of the streaming interface. `Cc20State` is a plain value
-struct: sixteen words in the caller's own stack frame, with no heap cell, no
-header and no reference count. The language does not admit such a struct as a
-`Result` payload (SPEC section 14.5), so `apply_into` cannot hand back the
-advanced state. `advance` is what replaces that, and the same constraint is why
-`cc20bytes.state_from` cannot refuse a 16-byte key and so does not pretend to.
+`Cc20State` is a plain value struct: sixteen words in the caller's own stack
+frame, with no heap cell and no reference count. The language does not admit
+such a struct as a `Result` payload, so `apply_into` cannot hand back the
+advanced state, and `advance` takes its place.
 
 ## Running on a microcontroller
 
-novo-lang lets a package state which of its modules can run on a device with no
-heap allocator, and the registry checks that claim by compiling a probe program
-for a Cortex-M4. Here the claim covers `chacha20` and `poly1305`.
+novo-lang lets a package state which of its modules run on a device with no heap
+allocator, and the registry checks that claim by compiling a probe program for a
+Cortex-M4. Here the claim covers `chacha20` and `poly1305`.
 
-Those two modules take no `Bytes`, no `Str` and no list at all. A cipher state
-is `[Int; 16]` inside a plain value struct, a Poly1305 block is `[Int; 4]`
-inside one, and every function between them is word algebra. Sixty-four bytes of
-stack for the cipher, a hundred and twelve for the authenticator, and the heap
-untouched. `tests/embedded_probe.nv` builds them for the device on every test
-run, so the claim is built rather than asserted.
+Those two modules take no `Bytes`, no `Str` and no list. A cipher state is
+`[Int; 16]` inside a plain value struct, a Poly1305 state is fourteen words
+inside one, and every function between them is word algebra. A cipher state is
+64 bytes of stack and the authenticator is 112, with the heap untouched.
+`tests/embedded_probe.nv` builds them for the device, so the claim is built
+rather than asserted.
 
-The other three modules speak `Bytes` and `Cursor`, which are heap objects. A
-device that wants the whole AEAD drives it out of the first two: `poly_key_for`
-is a keystream block, and RFC 8439 section 2.8's framing is `absorb_pad` and
-`absorb_lengths`, both public for exactly that reason.
+The other four modules speak `Bytes`, `Cursor` or an error enum that carries
+numbers, and these need a heap. The package's manifest names them as its host
+modules, so the registry shows the microcontroller tier for `chacha20` and
+`poly1305` only. A device that wants the whole AEAD drives it from those two:
+the Poly1305 key is the first 32 bytes of `chacha20.block` at counter 0, and the
+framing of RFC 8439 section 2.8 is `poly1305.absorb` over zero-padded blocks and
+then `poly1305.absorb_lengths`.
 
 ## Timing behaviour
 
-**Constant time by construction.** `block`, `quarter_round`, `double_round` and
-`hchacha20` use addition, XOR and rotation by constant amounts. No branch
-depends on a key bit, no table is consulted and no array is indexed by secret
-data. `absorb`, `absorb_last` and the Poly1305 arithmetic are multiply, add and
-carry, with no branch on message or key content.
+The limits of each claim are stated here exactly. They describe the source. The
+compiler makes no promise about the machine code, and nothing here has been
+measured on a target.
 
-**Tag comparison.** `tag_matches` is crypto-nv's `digest.ct_eq`, and
-`poly1305.chunk_eq` is its counterpart for the device modules: four word
-comparisons folded with OR, never short-circuited. An `&&` chain returns early
-on the first differing word and tells an attacker how many they have guessed.
+**Constant time with respect to the key and the message, by construction.**
+`chacha20.block`, `quarter_round`, `double_round` and `hchacha20` use addition,
+XOR and rotation by constant amounts. No branch depends on a key bit, no table
+is consulted and no array is indexed by secret data. `poly1305.absorb`,
+`absorb_last`, `absorb_lengths` and `tag` use multiplication, addition and carry
+over 26-bit limbs. The final reduction modulo 2¹³⁰ − 5 selects between two
+values with a mask built from the sign of their difference, not with a branch.
 
-**Indexed by the caller, not by a secret.** `state_word`, `block_word`,
-`block_byte`, `chunk_word` and `chunk_byte` index an inline array with an index
-the caller chose. Nothing in this package passes a secret as an index.
+**What the claim assumes.** The 64-bit multiplications in Poly1305 take the same
+time whatever their operands on the processors this package is written for. A
+core whose multiplier is variable-time leaks through `absorb`. The same applies
+to a compiler that turns the mask select into a branch.
 
-**Message lengths are not secret.** `absorb_last` takes one, `seal_len` returns
-one, and every construction here reveals the plaintext length anyway.
+**Tag comparison.** `cc20aead.tag_matches` is crypto-nv's `digest.ct_eq`: it
+folds every byte difference with OR and tests the result once. `poly1305.chunk_eq`
+does the same over four words. Buffers of different lengths answer `false` at
+once, and a length is not a secret here.
 
-**A requirement on the implementation.** The final reduction in `tag` performs a
-conditional subtraction of 2¹³⁰ − 5, and it must be done with a mask rather than
-an `if`. A signature cannot carry that requirement, so it is written in
-`poly1305`'s module header.
+**Not constant time, and why that is acceptable.**
+
+| Operation | Depends on | Why it is not a secret |
+| --- | --- | --- |
+| Every `seal`, `open`, `apply_into` and `mac_*` call | the message length | the length of a ciphertext is visible to anyone who can see it |
+| `poly1305.absorb_last` | `n`, the length of the last block | the same length |
+| `poly1305.absorb_pad` | `n` | a padding length derived from a message length |
+| `chacha20.state_word`, `block_word`, `block_byte`, `chunk_word`, `chunk_byte` | the index argument | the caller chooses the index, and nothing here passes a secret as one |
+| The refusals of `seal` and `open` (width, size) | the lengths of the arguments | lengths again |
+| `open` | whether the tag matched | the single bit a caller may learn; the tag is compared before any plaintext is produced |
 
 **Buffers are not zeroed after use.** A `Bytes` belongs to the caller, who
-decides its lifetime. A plain value state lives in a stack frame the compiler
-owns, and there is no portable way to promise that frame is scrubbed. A program
-that needs that guarantee needs it from a layer that can give it.
+decides its lifetime. A value state lives in a stack frame the compiler owns,
+and there is no portable way to promise that frame is scrubbed.
 
 ## What is not included
 
-- **ChaCha8 and ChaCha12.** RFC 8439 specifies twenty rounds, and offering fewer
-  would offer a choice a caller has no way to make.
-- **The original ChaCha20 with a 64-bit nonce**, from the 2008 paper. Only a
-  legacy protocol wants it.
-- **Salsa20**, the same author's earlier design. A separate package if anyone
-  needs it.
-- **Key derivation.** That is [hkdf-nv](https://novo-lang.org/packages/hkdf-nv).
+- **ChaCha8 and ChaCha12.** RFC 8439 specifies twenty rounds.
+- **The original ChaCha20 with a 64-bit nonce** from the 2008 paper.
+- **Salsa20**, the same author's earlier design.
+- **Key derivation.** That is a hash-based key derivation function's job.
 - **A random number generator or a nonce counter.** See rule 3.
 - **Buffer zeroing.** See "Timing behaviour".
 
 ## Related packages
 
-- [crypto-nv](https://novo-lang.org/packages/crypto-nv) is the only dependency,
-  and supplies one function: `digest.ct_eq`, the constant-time byte comparison
-  that `cc20aead.open` uses to check a tag. A tag comparison that returns early
-  is the classic forgery oracle, and there should be one such loop on the
-  registry for a reviewer to read rather than one per package. Nothing else is
-  taken from crypto-nv; this package hashes nothing.
-- Four packages are written against this one: cookie-nv for its AEAD, smp-nv for
-  Bluetooth pairing, age-nv whose payload is this construction in chunks, and
-  paseto-nv whose `v4.local` token is `cc20x.xseal`. All four pass their own
-  buffers, and none of them allocates in the cipher.
+- [crypto-nv](https://novo-lang.org/packages/crypto-nv) supplies `digest.ct_eq`,
+  the constant-time byte comparison that `cc20aead.open` uses to check a tag.
+  Nothing else is taken from it.
+- Authenticated encryption in a file format, a token or a pairing protocol is
+  built over `seal`, `open`, `xseal` and `xopen`; each of those formats chooses
+  its own nonce discipline.
 
 ## Test vectors
 
-RFC 8439 is the oracle, section by section, so a failing assertion names the
+RFC 8439 is the reference, section by section, so a failing assertion names the
 paragraph the implementation disagrees with: section 2.1.1's quarter round,
-section 2.3.2's block, section 2.4.2's encryption, section 2.5.2's MAC,
-section 2.6.2's one-time key and section 2.8.2's AEAD. XChaCha20's vectors come
-from draft-irtf-cfrg-xchacha section 2.2.2.
+section 2.3.2's block function, section 2.4.2's encryption, section 2.5.2's MAC,
+section 2.6.2's one-time key and section 2.8.2's AEAD, and appendix A.1 (block
+function), A.3 (Poly1305, including the vectors that exercise the final
+reduction). XChaCha20's vectors are draft-irtf-cfrg-xchacha section 2.2.1
+(HChaCha20) and appendix A.3.1 (the AEAD).
 
-RustCrypto's `chacha20poly1305` and `chacha20` crates are the reference for the
-split between a raw cipher and an AEAD, and libsodium for the XChaCha20
-construction as it is actually deployed.
+`tests/generated_vectors_tests.nv` holds vectors produced by
+`tests/vectors/generate.py`: ChaCha20-Poly1305 over plaintext lengths from 0 to
+300 bytes and additional data from 0 to 33 bytes, XChaCha20-Poly1305 over the
+same lengths, the raw cipher at chosen counters up to 2³² − 2, and Poly1305 over
+messages of 0 to 100 bytes. The values come from the `cryptography` Python
+package (OpenSSL) and, for the HChaCha20 step, a short pure-Python
+implementation checked against the draft's own vector. `tests/vectors/rfc_check.py`
+re-derives the vectors quoted in the other test files.
 
-XChaCha20 is an Internet-Draft rather than an RFC, and has been for years. It is
-stable, unchanged and deployed: libsodium, age and PASETO v4 all ship it. This
-is said here rather than left for a reader to discover from a dead link.
-
-## Implementation status
-
-Every function is a `todo()`. `novo test --isolate` runs the suite and every
-assertion reaches `not implemented: chacha20-nv.<module>.<fn>`.
-
-| Module | Public types | Public items | Implemented |
-| --- | --- | --- | --- |
-| `chacha20` | `Cc20State`, `Cc20Block`, `Cc20Sub` | 6 constants, 15 functions | no |
-| `poly1305` | `Cc20Poly`, `Cc20Chunk` | 3 constants, 15 functions | no |
-| `cc20bytes` | — | 9 functions | no |
-| `cc20aead` | — | 4 constants, 11 functions | no |
-| `cc20x` | — | 2 constants, 6 functions | no |
-| `cc20err` | `Cc20Error` (with `impl Error`) | 2 functions | no |
+XChaCha20 is an Internet-Draft rather than an RFC. It is deployed unchanged in
+libsodium, age and PASETO v4.
 
 ## Licence
 

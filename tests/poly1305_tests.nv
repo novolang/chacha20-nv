@@ -1,167 +1,194 @@
-// poly1305_tests.nv — the one-time authenticator, against RFC 8439's
-// own vectors.
+// poly1305_tests.nv — the authenticator against RFC 8439 section 2.5.2
+// and appendix A.3, and the block-level calls the AEAD framing is
+// built from.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: chacha20-nv.<module>.<fn>`.
-// That is the expected result until the bodies land.
-//
-// § 2.5.2 IS THE ONE THAT MATTERS.  "Cryptographic Forum Research
-// Group" under the key below is the vector every Poly1305 port is
-// measured against, and it exercises the two things a port gets wrong:
-// the clamp of `r`, and the final conditional subtraction of
-// 2^130 - 5.  § 2.6.2 is the one-time key derivation, which is the
-// step that makes the whole construction safe and the step a caller
-// building something over `poly1305` directly has to do themselves.
+// The vectors are cross-checked against an independent implementation
+// by vectors/rfc_check.py.
 
 use std.bytes
 use std.test
 use poly1305
 use cc20bytes
-use cc20aead
+
+fn hex(s: Str) -> Bytes
+    bytes.from_hex(s) ?? bytes.zeros(0)
+
+fn tag_hex(st: Cc20Poly) -> Str
+    var out = ""
+    for i in 0..16
+        out = out + bytes.to_hex(bytes.u8(poly1305.tag_byte(st, i)))
+    out
+
+fn mac_hex(key: Bytes, msg: Bytes) -> Str
+    bytes.to_hex(cc20bytes.mac_into(key, msg, bytes.zeros(16)))
 
 @test
-fn test_the_mac_is_rfc_8439_section_2_5_2() [io]
-    test.case("`Cryptographic Forum Research Group` under § 2.5.2's key")
-    match bytes.from_hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
-        Some(k) =>
-            let msg = bytes.from_str("Cryptographic Forum Research Group")
-            test.assert_eq(bytes.len(msg), 34)
-            let tag = cc20bytes.mac_into(k, msg, bytes.zeros(16))
-            test.assert_eq(bytes.len(tag), 16)
-            test.assert_eq_str(bytes.to_hex(tag), "a8061dc1305136c6c22b8baf0c0127a9")
-        None    => test.fail("the key hex is malformed")
+fn test_the_tag_is_rfc_8439_section_2_5_2() [io]
+    test.case("key 85d6be78..., message `Cryptographic Forum Research Group`")
+    let key = hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+    let msg = bytes.from_str("Cryptographic Forum Research Group")
+    test.assert_eq_str(mac_hex(key, msg), "a8061dc1305136c6c22b8baf0c0127a9")
+
+    test.case("the same through the block calls: two full blocks, one of two bytes")
+    var st = cc20bytes.poly_from(key)
+    st = poly1305.absorb(st, cc20bytes.chunk_at(msg, 0))
+    st = poly1305.absorb(st, cc20bytes.chunk_at(msg, 16))
+    st = poly1305.absorb_last(st, cc20bytes.chunk_at(msg, 32), 2)
+    test.assert_eq_str(tag_hex(st), "a8061dc1305136c6c22b8baf0c0127a9")
 
 @test
-fn test_the_one_time_key_is_rfc_8439_section_2_6_2() [io]
-    test.case("key 80..9f, nonce 00:00:00:00:00:01:02:03:04:05:06:07")
-    match bytes.from_hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
-        Some(k) =>
-            match bytes.from_hex("000000000001020304050607")
-                Some(n) =>
-                    let pk = cc20aead.poly_key_for(k, n, bytes.zeros(32))
-                    test.assert_eq(bytes.len(pk), 32)
-                    test.assert_eq_str(
-                        bytes.to_hex(pk),
-                        "8ad5a08b905f81cc815040274ab247160ff405cf2dd4c34de40a9d3c2a6e1526")
-                None    => test.fail("the nonce hex is malformed")
-        None    => test.fail("the key hex is malformed")
+fn test_appendix_a_3_vectors() [io]
+    let ietf = bytes.from_str("Any submission to the IETF intended by the Contributor for publication as all or part of an IETF Internet-Draft or RFC and any statement made within the context of an IETF activity is considered an \"IETF Contribution\". Such statements include oral statements in IETF sessions, as well as written and electronic communications made at any time or place, which are addressed to")
+    test.assert_eq(bytes.len(ietf), 375)
+    let s = hex("36e5f6b5c5e06070f0efca96227a863e")
+    let z16 = bytes.zeros(16)
 
-@test
-fn test_the_one_time_key_is_a_function_of_the_nonce() [io]
-    test.case("a fresh nonce is a fresh Poly1305 key")
-    let a = cc20aead.poly_key_for(bytes.zeros(32), bytes.zeros(12), bytes.zeros(32))
-    match bytes.from_hex("000000000000000000000001")
-        Some(n) =>
-            let b = cc20aead.poly_key_for(bytes.zeros(32), n, bytes.zeros(32))
-            test.assert(bytes.to_hex(a) != bytes.to_hex(b))
-        None    => test.fail("the nonce hex is malformed")
+    test.case("#1: an all-zero key and message give the zero tag")
+    test.assert_eq_str(mac_hex(bytes.zeros(32), bytes.zeros(64)), "00000000000000000000000000000000")
+    test.case("#2: r = 0 leaves s as the tag")
+    test.assert_eq_str(mac_hex(z16 + s, ietf), "36e5f6b5c5e06070f0efca96227a863e")
+    test.case("#3: s = 0 leaves the polynomial alone")
+    test.assert_eq_str(mac_hex(s + z16, ietf), "f3477e7cd95417af89a6b8794c310cf0")
+    test.case("#4: a key and a 127-byte message")
+    let jab = bytes.from_str("'Twas brillig, and the slithy toves\nDid gyre and gimble in the wabe:\nAll mimsy were the borogoves,\nAnd the mome raths outgrabe.")
+    test.assert_eq_str(mac_hex(hex("1c9240a5eb55d38af333888604f6b5f0473917c1402b80099dca5cbc207075c0"), jab),
+                       "4541669a7eaaee61e708dc7cbcc5eb62")
 
-    test.case("a REPEATED nonce is a repeated key — the whole reason a nonce may not repeat")
-    let c = cc20aead.poly_key_for(bytes.zeros(32), bytes.zeros(12), bytes.zeros(32))
-    test.assert_eq_str(bytes.to_hex(a), bytes.to_hex(c))
+    test.case("#5: a value just below 2^130 - 5 wrapped past it")
+    let two = hex("02000000000000000000000000000000")
+    let ff16 = hex("ffffffffffffffffffffffffffffffff")
+    test.assert_eq_str(mac_hex(two + z16, ff16), "03000000000000000000000000000000")
+    test.case("#6: the same sum reached through s")
+    test.assert_eq_str(mac_hex(two + ff16, two), "03000000000000000000000000000000")
+    test.case("#7: a carry out of the low limb")
+    let one = hex("01000000000000000000000000000000")
+    test.assert_eq_str(mac_hex(one + z16,
+        ff16 + hex("f0ffffffffffffffffffffffffffffff") + hex("11000000000000000000000000000000")),
+                       "05000000000000000000000000000000")
+    test.case("#8: a total equal to 2^130 - 5 reduces to zero")
+    test.assert_eq_str(mac_hex(one + z16,
+        ff16 + hex("fbfefefefefefefefefefefefefefefe") + hex("01010101010101010101010101010101")),
+                       "00000000000000000000000000000000")
+    test.case("#9: a message of 2^130 - 6 stays as it is")
+    test.assert_eq_str(mac_hex(two + z16, hex("fdffffffffffffffffffffffffffffff")),
+        "faffffffffffffffffffffffffffffff")
+    test.case("#10: a reduction that carries into the third limb")
+    test.assert_eq_str(mac_hex(hex("01000000000000000400000000000000") + z16,
+        hex("e33594d7505e43b900000000000000003394d7505e4379cd01000000000000000000000000000000000000000000000001000000000000000000000000000000")),
+        "14000000000000005500000000000000")
 
 @test
 fn test_a_chunk_is_four_little_endian_words() [io]
-    test.case("word 0 is bytes 0..3, low byte first")
-    match bytes.from_hex("01020304050607080910111213141516")
-        Some(b) =>
-            let c = cc20bytes.chunk_at(b, 0)
-            test.assert_eq(poly1305.chunk_word(c, 0), 0x04030201)
-            test.assert_eq(poly1305.chunk_byte(c, 0), 0x01)
-            test.assert_eq(poly1305.chunk_byte(c, 3), 0x04)
-        None    => test.fail("the hex is malformed")
-
-    test.case("bytes past the end of the source read as zero")
-    let c = cc20bytes.chunk_at(bytes.zeros(4), 0)
-    test.assert_eq(poly1305.chunk_word(c, 3), 0)
-
-    test.case("an index outside 0..3 answers 0 rather than trapping")
-    test.assert_eq(poly1305.chunk_word(poly1305.chunk_zero(), 4), 0)
-    test.assert_eq(poly1305.chunk_byte(poly1305.chunk_zero(), 16), 0)
-
-@test
-fn test_r_is_clamped_in_the_constructor() [io]
-    test.case("the clamp of § 2.5 happens once, where it cannot be forgotten")
-    // A key whose `r` half is all ones: the clamp clears the top four
-    // bits of bytes 3, 7, 11 and 15 and the bottom two of 4, 8 and 12,
-    // so a state built from it is NOT the state built from the already
-    // clamped bytes being different — it is the same one.
-    match bytes.from_hex("ffffffffffffffffffffffffffffffff00000000000000000000000000000000")
-        Some(raw) =>
-            match bytes.from_hex("ffffff0ffcffff0ffcffff0ffcffff0f00000000000000000000000000000000")
-                Some(clamped) =>
-                    let a = cc20bytes.poly_from(raw)
-                    let b = cc20bytes.poly_from(clamped)
-                    test.assert_eq(poly1305.tag_word(a, 0), poly1305.tag_word(b, 0))
-                    test.assert_eq(poly1305.tag_word(a, 3), poly1305.tag_word(b, 3))
-                None          => test.fail("the clamped hex is malformed")
-        None      => test.fail("the raw hex is malformed")
+    test.case("zero")
+    let z = poly1305.chunk_zero()
+    for i in 0..4
+        test.assert_eq(poly1305.chunk_word(z, i), 0)
+    test.case("a word is masked to 32 bits and read back by word and by byte")
+    let c = poly1305.chunk_with_word(z, 1, 0x1_0403_0201)
+    test.assert_eq(poly1305.chunk_word(c, 1), 0x04030201)
+    test.assert_eq(poly1305.chunk_byte(c, 4), 1)
+    test.assert_eq(poly1305.chunk_byte(c, 5), 2)
+    test.assert_eq(poly1305.chunk_byte(c, 6), 3)
+    test.assert_eq(poly1305.chunk_byte(c, 7), 4)
+    test.case("an index outside the chunk changes and reads nothing")
+    let d = poly1305.chunk_with_word(c, 4, 9)
+    let e = poly1305.chunk_with_word(c, -1, 9)
+    for i in 0..4
+        test.assert_eq(poly1305.chunk_word(d, i), poly1305.chunk_word(c, i))
+        test.assert_eq(poly1305.chunk_word(e, i), poly1305.chunk_word(c, i))
+    test.assert_eq(poly1305.chunk_word(c, 4), 0)
+    test.assert_eq(poly1305.chunk_word(c, -1), 0)
+    test.assert_eq(poly1305.chunk_byte(c, 16), 0)
+    test.assert_eq(poly1305.chunk_byte(c, -1), 0)
 
 @test
-fn test_the_last_block_carries_its_own_length() [io]
-    test.case("a short final block and a full one are different messages")
-    let st = cc20bytes.poly_from(bytes.zeros(32))
-    let c = cc20bytes.chunk_at(bytes.zeros(16), 0)
-    let short_ = poly1305.absorb_last(st, c, 3)
-    let full = poly1305.absorb_last(st, c, 16)
-    test.assert(poly1305.tag_word(short_, 0) != poly1305.tag_word(full, 0))
-
-    test.case("a length of zero absorbs nothing")
-    let none_ = poly1305.absorb_last(st, c, 0)
-    test.assert_eq(poly1305.tag_word(none_, 0), poly1305.tag_word(st, 0))
-
-@test
-fn test_the_aead_framing_is_section_2_8_s_and_not_a_guess() [io]
-    test.case("padding to a sixteen-byte boundary is its own step")
-    let st = cc20bytes.poly_from(bytes.zeros(32))
-    test.assert_eq(poly1305.tag_word(poly1305.absorb_pad(st, 0), 0),
-                   poly1305.tag_word(st, 0))
-    test.assert(poly1305.tag_word(poly1305.absorb_pad(st, 11), 0) !=
-                poly1305.tag_word(st, 0))
-
-    test.case("the two lengths are sixty-four bits each, little-endian")
-    // § 2.8.2's own numbers: 12 bytes of additional data, 114 of
-    // ciphertext.  Swapping them is a different final block, which is
-    // what a port that writes them in the other order produces.
-    let a = poly1305.absorb_lengths(st, 12, 114)
-    let b = poly1305.absorb_lengths(st, 114, 12)
-    test.assert(poly1305.tag_word(a, 0) != poly1305.tag_word(b, 0))
+fn test_the_clamp_clears_the_bits_section_2_5_says() [io]
+    test.case("an r of all ones keeps only the bits the clamp allows")
+    // Clamped, r keeps 106 of its 128 bits.  The expected tag comes from
+    // an independent implementation (vectors/rfc_check.py).
+    let all = hex("ffffffffffffffffffffffffffffffff")
+    let st = poly1305.absorb_last(
+        poly1305.with_s(poly1305.with_r(poly1305.poly_zero(), cc20bytes.chunk_at(all, 0)), poly1305.chunk_zero()),
+        cc20bytes.chunk_at(hex("01"), 0), 1)
+    test.assert_eq_str(tag_hex(st), mac_hex(all + bytes.zeros(16), hex("01")))
+    test.assert_eq_str(tag_hex(st), "13ffff0f0cfcff0f0cfcff0f0cfcff0f")
 
 @test
-fn test_the_key_s_two_halves_are_set_by_two_calls_because_they_are_used_differently() [io]
-    test.case("`r` is multiplied on every block and `s` is added exactly once")
-    let zero = poly1305.poly_zero()
-    let c = poly1305.chunk_with_word(poly1305.chunk_zero(), 0, 0x0f0f0f0f)
-
-    // Setting `r` changes what absorbing does; setting `s` changes only
-    // the tag.  That asymmetry is why they are two constructors.
-    let with_r_only = poly1305.with_r(zero, c)
-    let with_s_only = poly1305.with_s(zero, c)
-    test.assert(poly1305.tag_word(with_s_only, 0) != poly1305.tag_word(zero, 0))
-    test.assert_eq(poly1305.tag_word(poly1305.absorb(with_s_only, c), 0),
-                   poly1305.tag_word(with_s_only, 0))
-    test.assert(poly1305.tag_word(poly1305.absorb(with_r_only, c), 0) !=
-                poly1305.tag_word(with_r_only, 0))
-
-    test.case("and the tag can be read a byte at a time, which is what a device writes it out with")
-    let full = poly1305.with_s(with_r_only, poly1305.chunk_zero())
-    test.assert_eq(poly1305.tag_byte(full, 0), poly1305.tag_word(full, 0) & 0xff)
-    test.assert_eq(poly1305.tag_byte(full, 3), (poly1305.tag_word(full, 0) >> 24) & 0xff)
-    test.case("an index outside 0..15 answers 0 rather than trapping")
-    test.assert_eq(poly1305.tag_byte(full, 16), 0)
+fn test_absorb_last_takes_the_short_block_rules() [io]
+    let key = hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+    let base = cc20bytes.poly_from(key)
+    let c = cc20bytes.chunk_at(hex("000102030405060708090a0b0c0d0e0f"), 0)
+    test.case("n of 16 is a full block")
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, 16)), tag_hex(poly1305.absorb(base, c)))
+    test.case("n outside 1 ..= 16 leaves the state unchanged")
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, 0)), tag_hex(base))
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, -3)), tag_hex(base))
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, 17)), tag_hex(base))
+    test.case("the bytes at and above n are ignored")
+    let short = cc20bytes.chunk_at(hex("000102030405"), 0)
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, 6)), tag_hex(poly1305.absorb_last(base, short, 6)))
+    test.case("n of 1 and of 15 agree with the one-shot MAC")
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, 1)), mac_hex(key, hex("00")))
+    test.assert_eq_str(tag_hex(poly1305.absorb_last(base, c, 15)),
+        mac_hex(key, hex("000102030405060708090a0b0c0d0e")))
 
 @test
-fn test_a_tag_comparison_does_not_return_early() [io]
-    test.case("two equal tags compare equal")
+fn test_absorb_pad_and_absorb_lengths_are_blocks_of_the_framing() [io]
+    let key = hex("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f")
+    let base = cc20bytes.poly_from(key)
+    let zero = poly1305.chunk_zero()
+    test.case("absorb_pad of 16 is one zero block, of 17 two, of 0 or less none")
+    let one = poly1305.absorb(base, zero)
+    let two = poly1305.absorb(one, zero)
+    test.assert_eq_str(tag_hex(poly1305.absorb_pad(base, 16)), tag_hex(one))
+    test.assert_eq_str(tag_hex(poly1305.absorb_pad(base, 17)), tag_hex(two))
+    test.assert_eq_str(tag_hex(poly1305.absorb_pad(base, 0)), tag_hex(base))
+    test.assert_eq_str(tag_hex(poly1305.absorb_pad(base, -5)), tag_hex(base))
+    test.case("absorb_lengths is one block of two little-endian 64-bit numbers")
+    var c = poly1305.chunk_zero()
+    c = poly1305.chunk_with_word(c, 0, 12)
+    c = poly1305.chunk_with_word(c, 2, 114)
+    test.assert_eq_str(tag_hex(poly1305.absorb_lengths(base, 12, 114)), tag_hex(poly1305.absorb(base, c)))
+    test.case("the high halves of the lengths go in words 1 and 3")
+    var big = poly1305.chunk_zero()
+    big = poly1305.chunk_with_word(big, 0, 0x89abcdef)
+    big = poly1305.chunk_with_word(big, 1, 0x01234567)
+    big = poly1305.chunk_with_word(big, 2, 0x55667788)
+    big = poly1305.chunk_with_word(big, 3, 0x1)
+    test.assert_eq_str(tag_hex(poly1305.absorb_lengths(base, 0x0123456789abcdef, 0x0000000155667788)),
+                       tag_hex(poly1305.absorb(base, big)))
+
+@test
+fn test_the_tag_reads_do_not_move_the_state() [io]
+    let key = hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b")
+    let st = poly1305.absorb(cc20bytes.poly_from(key), cc20bytes.chunk_at(hex("00112233445566778899aabbccddeeff"), 0))
+    let t = poly1305.tag(st)
+    test.case("tag, tag_word and tag_byte agree and may be repeated")
+    for i in 0..4
+        test.assert_eq(poly1305.tag_word(st, i), poly1305.chunk_word(t, i))
+        test.assert_eq(poly1305.tag_word(st, i), poly1305.tag_word(st, i))
+    for i in 0..16
+        test.assert_eq(poly1305.tag_byte(st, i), poly1305.chunk_byte(t, i))
+    test.case("outside the tag the readers answer zero")
+    test.assert_eq(poly1305.tag_word(st, 4), 0)
+    test.assert_eq(poly1305.tag_byte(st, 16), 0)
+    test.assert_eq(poly1305.tag_byte(st, -1), 0)
+
+@test
+fn test_chunk_eq_compares_every_word() [io]
+    let a = poly1305.chunk_with_word(poly1305.chunk_zero(), 0, 7)
+    test.assert(poly1305.chunk_eq(a, a))
     test.assert(poly1305.chunk_eq(poly1305.chunk_zero(), poly1305.chunk_zero()))
+    test.case("a difference in each of the four words")
+    for i in 0..4
+        let b = poly1305.chunk_with_word(a, i, poly1305.chunk_word(a, i) + 1)
+        test.assert(not poly1305.chunk_eq(a, b))
+        test.assert(not poly1305.chunk_eq(b, a))
 
-    test.case("a difference in the LAST word is found as surely as one in the first")
-    let a = poly1305.chunk_with_word(poly1305.chunk_zero(), 3, 1)
-    let b = poly1305.chunk_with_word(poly1305.chunk_zero(), 0, 1)
-    test.assert(poly1305.chunk_eq(a, poly1305.chunk_zero()) == false)
-    test.assert(poly1305.chunk_eq(b, poly1305.chunk_zero()) == false)
-
-    test.case("the `Bytes` form is crypto-nv's `digest.ct_eq` and answers the same")
-    test.assert(cc20aead.tag_matches(bytes.zeros(16), bytes.zeros(16)))
-    test.case("buffers of different lengths are not equal, and that is not a leak")
-    test.assert(cc20aead.tag_matches(bytes.zeros(16), bytes.zeros(15)) == false)
+@test
+fn test_with_s_is_added_once_and_not_reduced() [io]
+    test.case("an r of zero gives the tag s, whatever the message")
+    let s = cc20bytes.chunk_at(hex("ffeeddccbbaa99887766554433221100"), 0)
+    var st = poly1305.with_s(poly1305.poly_zero(), s)
+    st = poly1305.absorb(st, cc20bytes.chunk_at(hex("0123456789abcdef0123456789abcdef"), 0))
+    test.assert(poly1305.chunk_eq(poly1305.tag(st), s))

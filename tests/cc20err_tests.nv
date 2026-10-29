@@ -1,0 +1,36 @@
+// cc20err_tests.nv — the error type: its messages, and the line between
+// an authentication failure and a caller's own mistake.
+
+use std.test
+use cc20err
+
+@test
+fn test_every_variant_has_a_message_that_names_its_numbers() [io]
+    test.case("key length")
+    test.assert_eq_str(cc20err.describe(Cc20KeyLengthWrong(16, 32)), "the key is 16 bytes, want 32")
+    test.case("nonce length")
+    test.assert_eq_str(cc20err.describe(Cc20NonceLengthWrong(8, 12)), "the nonce is 8 bytes, want 12")
+    test.case("output buffer")
+    test.assert_eq_str(cc20err.describe(Cc20OutputTooSmall(19, 3)), "the output buffer has 3 bytes left, want 19")
+    test.case("ciphertext too short")
+    test.assert_eq_str(cc20err.describe(Cc20CiphertextTooShort(5, 16)),
+        "the ciphertext is 5 bytes, want at least 16 for the tag")
+    test.case("message too long")
+    test.assert_eq_str(cc20err.describe(Cc20MessageTooLong(300, 128)),
+                       "the message is 300 bytes, the limit under one key and nonce is 128")
+    test.case("tag mismatch says nothing else")
+    test.assert_eq_str(cc20err.describe(Cc20TagMismatch), "the tag does not match")
+
+@test
+fn test_message_and_describe_agree() [io]
+    let e = Cc20OutputTooSmall(4, 1)
+    test.assert_eq_str(e.message(), cc20err.describe(e))
+
+@test
+fn test_only_a_tag_mismatch_is_an_authentication_failure() [io]
+    test.assert(cc20err.is_authentication_failure(Cc20TagMismatch))
+    test.assert(not cc20err.is_authentication_failure(Cc20KeyLengthWrong(1, 32)))
+    test.assert(not cc20err.is_authentication_failure(Cc20NonceLengthWrong(1, 12)))
+    test.assert(not cc20err.is_authentication_failure(Cc20OutputTooSmall(2, 1)))
+    test.assert(not cc20err.is_authentication_failure(Cc20CiphertextTooShort(1, 16)))
+    test.assert(not cc20err.is_authentication_failure(Cc20MessageTooLong(2, 1)))

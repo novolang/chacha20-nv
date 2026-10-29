@@ -1,15 +1,12 @@
 // poly1305.nv — the one-time authenticator of RFC 8439 § 2.5, as a
 // `@value` state fed a sixteen-byte block at a time.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
-// THE OTHER HALF THAT RUNS ON A DEVICE.  No `Bytes`, no `Str`, no
+// The other half that runs ON a device.  No `Bytes`, no `Str`, no
 // list: the state is fourteen inline words and every function over it
 // is `@tier(embedded)`.  `cc20bytes` is the bridge for a host that has
 // its message as bytes.
 //
-// ONE-TIME MEANS ONE-TIME.  A Poly1305 key authenticates exactly ONE
+// One-time means one-time.  A Poly1305 key authenticates exactly one
 // message.  Two tags under the same key give an attacker two equations
 // in the two unknowns `r` and `s` over a field, and `r` falls out — so
 // they can then forge a tag for any message they like.  That is why
@@ -20,7 +17,7 @@
 // a caller reaching for `poly1305` directly is taking that discipline
 // on themselves, and this is where they are told so.
 //
-// WHY FIVE LIMBS.  The arithmetic is modulo 2^130 - 5, which does not
+// Why five limbs.  The arithmetic is modulo 2^130 - 5, which does not
 // fit an `Int`.  The standard implementation carries the accumulator
 // as five 26-bit limbs, so a limb times a limb is 52 bits and a sum of
 // five such products stays under 2^55 — inside `Int`'s 64 bits with
@@ -28,21 +25,19 @@
 // is public in the struct's fields because a caller comparing against
 // another port needs to see it.
 //
-// WHAT IS CONSTANT TIME HERE:
+// What is constant time here:
 //
 //   * `absorb` and `absorb_last` are constant time — multiply, add and
 //     carry, no branch on message or key content.  `absorb_last` takes
 //     the length as an argument and the length of a message is not a
 //     secret in any construction this package supports.
-//   * `tag_word` and `tag_byte` are the final reduction and the
-//     addition of `s`; a correct implementation does the conditional
-//     subtraction of 2^130 - 5 with a mask rather than an `if`, and
-//     that is a requirement on the body rather than something a
-//     signature can carry. It is stated here so the implementation
-//     lane cannot miss it.
-//   * COMPARING a tag is NOT in this module.  `cc20aead.tag_matches`
-//     is crypto-nv's `digest.ct_eq`, and it is the only comparison in
-//     the package.
+//   * `tag`, `tag_word` and `tag_byte` are the final reduction and the
+//     addition of `s`.  The conditional subtraction of 2^130 - 5 is a
+//     mask select on the sign of the difference, not an `if`.
+//   * `chunk_eq` compares two tags by OR-ing the word differences, so
+//     it does not return at the first word that differs.
+//     `cc20aead.tag_matches`, crypto-nv's `digest.ct_eq`, is the same
+//     comparison over `Bytes`.
 
 // ── Sizes ────────────────────────────────────────────────────────────
 
@@ -118,7 +113,7 @@ struct Cc20Poly
 // ```
 pub @tier(embedded)
 fn chunk_zero() -> Cc20Chunk []
-    todo("chacha20-nv.poly1305.chunk_zero")
+    Cc20Chunk { w: [0, 0, 0, 0] }
 
 // The chunk with word `i` — 0 ..= 3 — replaced, masked to 32 bits.
 //
@@ -134,7 +129,12 @@ fn chunk_zero() -> Cc20Chunk []
 // ```
 pub @tier(embedded)
 fn chunk_with_word(c: Cc20Chunk, i: Int, w: Int) -> Cc20Chunk []
-    todo("chacha20-nv.poly1305.chunk_with_word")
+    if i < 0 or i > 3
+        c
+    else
+        var r = c
+        r.store(i, w)
+        r
 
 // Word `i` of a chunk, 0 ..= 3, or 0 outside that range.
 //
@@ -146,7 +146,10 @@ fn chunk_with_word(c: Cc20Chunk, i: Int, w: Int) -> Cc20Chunk []
 // ```
 pub @tier(embedded)
 fn chunk_word(c: Cc20Chunk, i: Int) -> Int []
-    todo("chacha20-nv.poly1305.chunk_word")
+    if i < 0 or i > 3
+        0
+    else
+        c.w[i]
 
 // Byte `i` of a chunk, 0 ..= 15, or 0 outside that range — word
 // `i / 4` serialised little-endian.
@@ -162,7 +165,10 @@ fn chunk_word(c: Cc20Chunk, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn chunk_byte(c: Cc20Chunk, i: Int) -> Int []
-    todo("chacha20-nv.poly1305.chunk_byte")
+    if i < 0 or i > 15
+        0
+    else
+        (c.w[i / 4] >>> (i % 4 * 8)) & 0xFF
 
 // ── Building the state ───────────────────────────────────────────────
 
@@ -182,13 +188,13 @@ fn chunk_byte(c: Cc20Chunk, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn poly_zero() -> Cc20Poly []
-    todo("chacha20-nv.poly1305.poly_zero")
+    Cc20Poly { r: [0, 0, 0, 0, 0], h: [0, 0, 0, 0, 0], s: [0, 0, 0, 0] }
 
-// The state with `r` set from the key's first sixteen bytes, CLAMPED.
+// The state with `r` set from the key's first sixteen bytes, clamped.
 //
 // RFC 8439 § 2.5's `clamp` clears the top four bits of bytes 3, 7, 11
 // and 15 and the bottom two bits of bytes 4, 8 and 12.  It happens
-// HERE, in the constructor, so a value of this type always holds a
+// Here, in the constructor, so a value of this type always holds a
 // usable `r` — the same rule x25519-nv states for its scalar, and for
 // the same reason: a caller cannot forget a step that has no place to
 // be forgotten.
@@ -202,7 +208,16 @@ fn poly_zero() -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn with_r(st: Cc20Poly, r: Cc20Chunk) -> Cc20Poly []
-    todo("chacha20-nv.poly1305.with_r")
+    let t0 = r.w[0]
+    let t1 = r.w[1]
+    let t2 = r.w[2]
+    let t3 = r.w[3]
+    Cc20Poly { r: [t0 & 0x3ffffff,
+                   ((t0 >>> 26) | (t1 << 6)) & 0x3ffff03,
+                   ((t1 >>> 20) | (t2 << 12)) & 0x3ffc0ff,
+                   ((t2 >>> 14) | (t3 << 18)) & 0x3f03fff,
+                   (t3 >>> 8) & 0x00fffff],
+               h: st.h, s: st.s }
 
 // The state with `s` set from the key's second sixteen bytes, as
 // written — `s` is not clamped and not reduced.
@@ -216,11 +231,11 @@ fn with_r(st: Cc20Poly, r: Cc20Chunk) -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn with_s(st: Cc20Poly, s: Cc20Chunk) -> Cc20Poly []
-    todo("chacha20-nv.poly1305.with_s")
+    Cc20Poly { r: st.r, h: st.h, s: [s.w[0], s.w[1], s.w[2], s.w[3]] }
 
 // ── Absorbing ────────────────────────────────────────────────────────
 
-// Absorb one WHOLE sixteen-byte block: append the 0x01 byte the
+// Absorb one whole sixteen-byte block: append the 0x01 byte the
 // standard adds at position 16, add, multiply by `r`, reduce.
 //
 // A caller streaming a long message calls this for every full block
@@ -238,18 +253,18 @@ fn with_s(st: Cc20Poly, s: Cc20Chunk) -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn absorb(st: Cc20Poly, block: Cc20Chunk) -> Cc20Poly []
-    todo("chacha20-nv.poly1305.absorb")
+    mix(st, block.w[0], block.w[1], block.w[2], block.w[3], 1 << 24)
 
 // Absorb the last block, `n` bytes of it, 1 ..= 16.
 //
 // The 0x01 byte goes at position `n` rather than at 16, which is the
 // one thing that distinguishes a short final block from a full one.
-// `n` of 0 returns the state unchanged — a message whose length is a
-// multiple of sixteen ends with a FULL block passed as `n = 16`, and
+// `n` below 1 or above 16 returns the state unchanged — a message whose length is a
+// multiple of sixteen ends with a full block passed as `n = 16`, and
 // an empty message is authenticated by absorbing nothing, so neither
 // case wants a zero-length block absorbed.
 //
-// The bytes of `block` at and above `n` are IGNORED rather than
+// The bytes of `block` at and above `n` are ignored rather than
 // required to be zero, because a host reading a chunk out of a larger
 // buffer would otherwise have to clear them.
 //
@@ -262,17 +277,30 @@ fn absorb(st: Cc20Poly, block: Cc20Chunk) -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn absorb_last(st: Cc20Poly, block: Cc20Chunk, n: Int) -> Cc20Poly []
-    todo("chacha20-nv.poly1305.absorb_last")
+    if n < 1 or n > 16
+        st
+    else if n == 16
+        mix(st, block.w[0], block.w[1], block.w[2], block.w[3], 1 << 24)
+    else
+        var p = Cc20Chunk { w: [0, 0, 0, 0] }
+        for i in 0..16
+            if i < n
+                p.put_byte(i, chunk_byte(block, i))
+            else if i == n
+                p.put_byte(i, 1)
+        mix(st, p.w[0], p.w[1], p.w[2], p.w[3], 0)
 
-// Absorb sixteen zero bytes, `n` of them — the AEAD construction's
-// padding to a multiple of sixteen (RFC 8439 § 2.8).
+// Absorb `n` zero bytes as whole blocks of sixteen: `ceil(n / 16)` blocks,
+// each with the 0x01 byte at position 16.
 //
-// Public because the padding is where AEAD ports go wrong: the
-// additional data and the ciphertext are each padded to a sixteen-byte
-// boundary before the two lengths go in, and an implementation that
-// pads one and not the other authenticates a different message than
-// its peer does — which shows up as a tag mismatch nobody can locate.
-// `cc20aead.mac_aead` writes the whole sequence once.
+// The AEAD construction of RFC 8439 § 2.8 pads the additional data and
+// the ciphertext each to a sixteen-byte boundary with zero bytes before
+// the two lengths go in.  The state holds no partial block, so the last
+// partial block of each half is the data followed by its zero padding,
+// handed to `absorb` as one chunk; `cc20bytes.chunk_at` reads zero past
+// the end for that.  `cc20aead.mac_aead` writes the whole sequence once.
+// This function is for a stretch of zero blocks, such as a protocol that
+// pads with whole blocks.
 //
 // `n` of 0 or less returns the state unchanged.
 //
@@ -285,14 +313,18 @@ fn absorb_last(st: Cc20Poly, block: Cc20Chunk, n: Int) -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn absorb_pad(st: Cc20Poly, n: Int) -> Cc20Poly []
-    todo("chacha20-nv.poly1305.absorb_pad")
+    var r = st
+    let blocks = (n + 15) / 16
+    for _ in 0..blocks
+        r = mix(r, 0, 0, 0, 0, 1 << 24)
+    r
 
 // Absorb the AEAD's two lengths: the additional data's and the
 // ciphertext's, each as a little-endian 64-bit number, as one final
 // sixteen-byte block (RFC 8439 § 2.8).
 //
 // Its own function rather than a chunk a caller assembles, because the
-// widths are the part people get wrong: both are SIXTY-FOUR bits, not
+// widths are the part people get wrong: both are sixty-four bits, not
 // thirty-two, and both are little-endian even though nothing else in
 // the packet is.
 //
@@ -305,14 +337,15 @@ fn absorb_pad(st: Cc20Poly, n: Int) -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn absorb_lengths(st: Cc20Poly, aad_len: Int, text_len: Int) -> Cc20Poly []
-    todo("chacha20-nv.poly1305.absorb_lengths")
+    mix(st, aad_len & 0xFFFFFFFF, (aad_len >>> 32) & 0xFFFFFFFF,
+        text_len & 0xFFFFFFFF, (text_len >>> 32) & 0xFFFFFFFF, 1 << 24)
 
 // ── Finishing ────────────────────────────────────────────────────────
 
 // The finished tag: the accumulator reduced modulo 2^130 - 5, then `s`
 // added modulo 2^128, as a four-word chunk.
 //
-// The state is NOT changed and this may be called more than once,
+// The state is not changed and this may be called more than once,
 // which is what lets a device read the tag out word by word without
 // keeping a second copy.
 //
@@ -325,7 +358,7 @@ fn absorb_lengths(st: Cc20Poly, aad_len: Int, text_len: Int) -> Cc20Poly []
 // ```
 pub @tier(embedded)
 fn tag(st: Cc20Poly) -> Cc20Chunk []
-    todo("chacha20-nv.poly1305.tag")
+    finish(st)
 
 // Word `i` of the finished tag, 0 ..= 3, or 0 outside that range.
 //
@@ -337,7 +370,7 @@ fn tag(st: Cc20Poly) -> Cc20Chunk []
 // ```
 pub @tier(embedded)
 fn tag_word(st: Cc20Poly, i: Int) -> Int []
-    todo("chacha20-nv.poly1305.tag_word")
+    chunk_word(finish(st), i)
 
 // Byte `i` of the finished tag, 0 ..= 15, or 0 outside that range.
 //
@@ -349,14 +382,14 @@ fn tag_word(st: Cc20Poly, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn tag_byte(st: Cc20Poly, i: Int) -> Int []
-    todo("chacha20-nv.poly1305.tag_byte")
+    chunk_byte(finish(st), i)
 
-// Whether two tags are equal, in time that does not depend on WHERE
+// Whether two tags are equal, in time that does not depend on where
 // they differ.
 //
 // The device-tier comparison, for firmware that has no `Bytes` to give
 // `cc20aead.tag_matches`.  It is four word comparisons folded into one
-// answer with OR rather than short-circuited with `&&` — an `&&` chain
+// answer with or rather than short-circuited with `&&` — an `&&` chain
 // returns early on the first differing word and tells an attacker how
 // many words they have guessed, which is the standard forgery oracle.
 //
@@ -368,4 +401,140 @@ fn tag_byte(st: Cc20Poly, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn chunk_eq(a: Cc20Chunk, b: Cc20Chunk) -> Bool []
-    todo("chacha20-nv.poly1305.chunk_eq")
+    var diff = 0
+    for i in 0..4
+        diff = diff | (a.w[i] ^ b.w[i])
+    diff == 0
+
+// ── Internals ────────────────────────────────────────────────────────
+
+// The 26-bit limb mask.
+const LIMB_MASK = 0x3ffffff
+
+impl Cc20Chunk
+    // Word `i`, 0 ..= 3, replaced by `v` masked to 32 bits.  The caller
+    // has checked the index.
+    @tier(embedded)
+    fn store(var self, i: Int, v: Int)
+        self.w[i] = v & 0xFFFFFFFF
+
+    // Byte `i`, 0 ..= 15, OR-ed into a chunk whose byte is still zero.
+    @tier(embedded)
+    fn put_byte(var self, i: Int, v: Int)
+        self.w[i / 4] = self.w[i / 4] | (v << (i % 4 * 8))
+
+// Add the 16-byte block `t0 .. t3` (four 32-bit words) with `hibit`
+// as the bit above it, multiply the accumulator by `r` and reduce
+// modulo 2^130 - 5 (RFC 8439 section 2.5.1).  `hibit` is 2^24 for a
+// block whose 0x01 byte sits at position 16 and 0 for a short block
+// whose 0x01 byte is already inside the words.
+//
+// The limbs of `h` stay under 2^27 and those of `r` under 2^26, so a
+// product is under 2^55 and the sum of five under 2^58: no addition
+// reaches the 64-bit ceiling.
+@tier(embedded)
+fn mix(st: Cc20Poly, t0: Int, t1: Int, t2: Int, t3: Int, hibit: Int) -> Cc20Poly
+    let r0 = st.r[0]
+    let r1 = st.r[1]
+    let r2 = st.r[2]
+    let r3 = st.r[3]
+    let r4 = st.r[4]
+    let s1 = r1 * 5
+    let s2 = r2 * 5
+    let s3 = r3 * 5
+    let s4 = r4 * 5
+    let h0 = st.h[0] + (t0 & LIMB_MASK)
+    let h1 = st.h[1] + (((t0 >>> 26) | (t1 << 6)) & LIMB_MASK)
+    let h2 = st.h[2] + (((t1 >>> 20) | (t2 << 12)) & LIMB_MASK)
+    let h3 = st.h[3] + (((t2 >>> 14) | (t3 << 18)) & LIMB_MASK)
+    let h4 = st.h[4] + ((t3 >>> 8) | hibit)
+    var d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1
+    var d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2
+    var d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3
+    var d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4
+    var d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0
+    var c = d0 >>> 26
+    d0 = d0 & LIMB_MASK
+    d1 = d1 + c
+    c = d1 >>> 26
+    d1 = d1 & LIMB_MASK
+    d2 = d2 + c
+    c = d2 >>> 26
+    d2 = d2 & LIMB_MASK
+    d3 = d3 + c
+    c = d3 >>> 26
+    d3 = d3 & LIMB_MASK
+    d4 = d4 + c
+    c = d4 >>> 26
+    d4 = d4 & LIMB_MASK
+    d0 = d0 + c * 5
+    c = d0 >>> 26
+    d0 = d0 & LIMB_MASK
+    d1 = d1 + c
+    Cc20Poly { r: st.r, h: [d0, d1, d2, d3, d4], s: st.s }
+
+// The tag: the accumulator fully reduced modulo 2^130 - 5 by a masked
+// select between `h` and `h - (2^130 - 5)`, then `s` added modulo
+// 2^128 (RFC 8439 section 2.5.1).  No branch depends on the
+// accumulator.
+@tier(embedded)
+fn finish(st: Cc20Poly) -> Cc20Chunk
+    var h0 = st.h[0]
+    var h1 = st.h[1]
+    var h2 = st.h[2]
+    var h3 = st.h[3]
+    var h4 = st.h[4]
+    var c = h1 >>> 26
+    h1 = h1 & LIMB_MASK
+    h2 = h2 + c
+    c = h2 >>> 26
+    h2 = h2 & LIMB_MASK
+    h3 = h3 + c
+    c = h3 >>> 26
+    h3 = h3 & LIMB_MASK
+    h4 = h4 + c
+    c = h4 >>> 26
+    h4 = h4 & LIMB_MASK
+    h0 = h0 + c * 5
+    c = h0 >>> 26
+    h0 = h0 & LIMB_MASK
+    h1 = h1 + c
+
+    var g0 = h0 + 5
+    c = g0 >>> 26
+    g0 = g0 & LIMB_MASK
+    var g1 = h1 + c
+    c = g1 >>> 26
+    g1 = g1 & LIMB_MASK
+    var g2 = h2 + c
+    c = g2 >>> 26
+    g2 = g2 & LIMB_MASK
+    var g3 = h3 + c
+    c = g3 >>> 26
+    g3 = g3 & LIMB_MASK
+    let g4 = h4 + c - (1 << 26)
+
+    // G4 is negative exactly when h < 2^130 - 5, in which case h stays.
+    let take_g = (g4 >>> 63) ^ 1
+    let mask = 0 - take_g
+    let keep = ~mask
+    h0 = (h0 & keep) | (g0 & mask)
+    h1 = (h1 & keep) | (g1 & mask)
+    h2 = (h2 & keep) | (g2 & mask)
+    h3 = (h3 & keep) | (g3 & mask)
+    h4 = (h4 & keep) | (g4 & mask)
+
+    let w0 = (h0 | (h1 << 26)) & 0xFFFFFFFF
+    let w1 = ((h1 >>> 6) | (h2 << 20)) & 0xFFFFFFFF
+    let w2 = ((h2 >>> 12) | (h3 << 14)) & 0xFFFFFFFF
+    let w3 = ((h3 >>> 18) | (h4 << 8)) & 0xFFFFFFFF
+
+    var f = w0 + st.s[0]
+    let o0 = f & 0xFFFFFFFF
+    f = w1 + st.s[1] + (f >>> 32)
+    let o1 = f & 0xFFFFFFFF
+    f = w2 + st.s[2] + (f >>> 32)
+    let o2 = f & 0xFFFFFFFF
+    f = w3 + st.s[3] + (f >>> 32)
+    let o3 = f & 0xFFFFFFFF
+    Cc20Chunk { w: [o0, o1, o2, o3] }

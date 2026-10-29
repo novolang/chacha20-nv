@@ -1,4 +1,4 @@
-// embedded_probe.nv — this package's device claim, as a program that
+// Embedded_probe.nv — this package's device claim, as a program that
 // either builds for a Cortex-M or does not.
 //
 // It is not a test.  `scripts/shard_audit.sh`'s `core-embedded` row
@@ -7,9 +7,9 @@
 //
 //   novo build --target=nrf52-qemu src/probe.nv
 //
-// which produces a real Cortex-M4 ELF or fails.
+// Which produces a real Cortex-M4 ELF or fails.
 //
-// WHAT THE CLAIM COVERS: `chacha20` and `poly1305`, which is the
+// What the claim covers: `chacha20` and `poly1305`, which is the
 // cipher and the authenticator, and nothing else.
 //
 // The devices this is for are named in the plan's row and they are
@@ -24,29 +24,25 @@
 // word algebra.  Sixty-four bytes of stack for the cipher, a hundred
 // and twelve for the authenticator, and the arena untouched.
 //
-// WHAT IS NOT CLAIMED.  `cc20bytes`, `cc20aead` and `cc20x` all speak
+// What is not claimed.  `cc20bytes`, `cc20aead` and `cc20x` all speak
 // `Bytes` and `Cursor`, which are heap objects; they are the host's
 // half and the README says so.  A device that wants the AEAD drives it
 // itself out of the two modules below — `poly_key_for` is a keystream
 // block, and the § 2.8 framing is `absorb_pad` and `absorb_lengths`,
 // both of which are here for exactly that reason.
 //
-// WHAT THE TIER ACTUALLY CHECKS AT 0.0.1 is narrower than it will be.
-// Every body under `src/` is a `todo()`, so what links today is the
-// SIGNATURES and the types — `Int` in and out, `@value` structs with
-// inline arrays, and no allocator anywhere in the shape.  There is no
-// arithmetic in the binary yet, so this probe does not prove the round
-// function is allocation-free; it proves that nothing in the shape of
-// the surface needs an allocator or a host.  Keeping it green once the
-// bodies land is a named cost of the implementation step.
+// What the build checks.  Every function reached from `score` is
+// admitted at `@tier(embedded)`: the build fails if any of them
+// allocates or calls into the host.  The comparisons make the run
+// depend on the arithmetic as well, so a pass means the words came out
+// right on the device and not only that the calls linked.
 
 use chacha20
 use poly1305
 
 // A key and a nonce as a device holds them: eight words and three,
 // written into flash by a provisioning step.  These are RFC 8439
-// § 2.4.2's, so a bisect against the specification has somewhere to
-// start once the bodies exist.
+// § 2.4.2's.
 const KEY_WORD_0: Int = 0x03020100
 const KEY_WORD_7: Int = 0x1f1e1d1c
 const NONCE_WORD_2: Int = 0x4a000000
@@ -138,7 +134,7 @@ fn main() [hw, time]
     bsp.board.init()
     // 16 is the number of checks in `score` on the path a linked build
     // takes.  The count is printed on a failure rather than only
-    // compared, so a device that disagrees with the host says HOW MANY
+    // compared, so a device that disagrees with the host says how many
     // it lost and a bisect has somewhere to start.
     let n = score()
     if n == 16

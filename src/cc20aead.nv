@@ -1,16 +1,13 @@
 // cc20aead.nv — the stream cipher over a caller's buffer, and the
 // AEAD of RFC 8439 § 2.8.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
-// THE LOAD-BEARING SHAPE: A FALLIBLE CALL ANSWERS A COUNT, AND THE
-// STATE MOVES BY A PURE FUNCTION.
+// The shape: a fallible call answers a count, and the
+// state moves by a pure function.
 //
 // `Cc20State` is a `@value`, and a `@value` cannot be a `Result`
 // payload (SPEC § 14.5).  So `apply_into` cannot hand back the
 // advanced state, and the shape that replaces it is better than the
-// one it could not have: the call answers the BYTE COUNT it wrote, and
+// one it could not have: the call answers the byte count it wrote, and
 // `advance` moves the counter by that count.  A caller reads
 //
 //     let n  = cc20aead.apply_into(st, chunk, dst)!
@@ -19,24 +16,25 @@
 // where the two facts a streaming cipher has to keep straight — how
 // much went out, and where the keystream is now — are two values on
 // two lines rather than one tuple that has to be destructured
-// correctly.  It also means a caller may advance the state WITHOUT
+// correctly.  It also means a caller may advance the state without
 // producing output, which is exactly what seeking into the middle of a
 // file needs and what a fused call could not express.
 //
-// EVERYTHING WRITES INTO THE CALLER'S BUFFER.  Nothing here allocates
+// Everything writes into the caller's buffer.  Nothing here allocates
 // a result.  `seal_len` and `open_len` price a call before it is made,
-// so a caller sizes one buffer, and on any refusal NOTHING is written.
+// so a caller sizes one buffer, and on any refusal nothing is written.
 //
-// WHAT THIS IS FOR, in one line: cookie-nv named `chacha20-nv` as its
-// missing AEAD, smp-nv's BLE pairing wants one, age-nv's payload is
-// this construction chunked, and paseto-nv's v4.local is XChaCha20
-// from `cc20x`.  All four are `core`, all four pass their own buffers,
-// and none of them allocates in the cipher.
+// The callers it is written for: cookie-nv's sealed cookies, smp-nv's
+// pairing, age-nv's payload, which is this construction in chunks, and
+// paseto-nv's v4.local token, which is XChaCha20 from `cc20x`.  Each
+// passes its own buffers and none of them allocates in the cipher.
 
 use std.bytes
 use chacha20
 use cc20bytes
 use cc20err
+use poly1305
+use digest
 
 // ── Sizes ────────────────────────────────────────────────────────────
 
@@ -62,14 +60,14 @@ pub const CC20P_MAX_MESSAGE_BYTES = 274877906880
 // `src` XORed with the keystream from `st`, written at `dst`'s
 // position; the count written comes back.
 //
-// The bare cipher of RFC 8439 § 2.4 — NO AUTHENTICATION.  A caller
+// The bare cipher of RFC 8439 § 2.4 — no authentication.  A caller
 // using this alone gets confidentiality and nothing else: an attacker
 // who can flip a ciphertext bit flips the same plaintext bit, and
 // nothing notices.  Use `seal` unless you are building an
 // authenticated construction of your own, as age-nv and paseto-nv do.
 //
 // The state does not move; `advance` is the next call.  Refusals write
-// NOTHING: `Cc20OutputTooSmall` when `dst` has less room than `src`
+// Nothing: `Cc20OutputTooSmall` when `dst` has less room than `src`
 // has bytes, and `Cc20MessageTooLong` when `src` would take the
 // counter past 2^32.
 //
@@ -81,12 +79,25 @@ pub const CC20P_MAX_MESSAGE_BYTES = 274877906880
 // fn main() [io]
 //     var c  = bytes.cursor_le(bytes.zeros(3))
 //     let st = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 1)
-//     match cc20aead.apply_into(st, bytes.from_str("abc"), c)
+//     match cc20aead.apply_into(st, bytes.from_str("abc"), var c)
 //         Ok(n)  => println("${n}")                // 3
 //         Err(_) => println("refused")
 // ```
-pub fn apply_into(st: Cc20State, src: Bytes, mut dst: Cursor) -> Result<Int, Cc20Error> []
-    todo("chacha20-nv.cc20aead.apply_into")
+pub fn apply_into(st: Cc20State, src: Bytes, var dst: Cursor) -> Result<Int, Cc20Error> []
+    let n = bytes.len(src)
+    match first(too_long(n, chacha20.counter(st)), too_small(n, dst.remaining()))
+        Some(e) => Err(e)
+        None    =>
+            var cur = st
+            var pos = 0
+            while pos < n
+                var k = n - pos
+                if k > chacha20.CC20_BLOCK_BYTES
+                    k = chacha20.CC20_BLOCK_BYTES
+                cc20bytes.xor_into(chacha20.block(cur), src, pos, k, var dst)!
+                cur = chacha20.next_block_state(cur)
+                pos = pos + k
+            Ok(n)
 
 // `n` bytes of raw keystream written at `dst`'s position; the count
 // comes back.
@@ -104,18 +115,21 @@ pub fn apply_into(st: Cc20State, src: Bytes, mut dst: Cursor) -> Result<Int, Cc2
 // fn main() [io]
 //     var c  = bytes.cursor_le(bytes.zeros(64))
 //     let st = cc20bytes.state_from(bytes.zeros(32), bytes.zeros(12), 0)
-//     match cc20aead.keystream_into(st, 64, c)
+//     match cc20aead.keystream_into(st, 64, var c)
 //         Ok(n)  => println("${n}")                // 64
 //         Err(_) => println("refused")
 // ```
-pub fn keystream_into(st: Cc20State, n: Int, mut dst: Cursor) -> Result<Int, Cc20Error> []
-    todo("chacha20-nv.cc20aead.keystream_into")
+pub fn keystream_into(st: Cc20State, n: Int, var dst: Cursor) -> Result<Int, Cc20Error> []
+    if n <= 0
+        Ok(0)
+    else
+        apply_into(st, bytes.zeros(n), var dst)
 
 // The state `n` bytes further along: the counter plus `ceil(n / 64)`.
 //
 // The other half of the shape the module header describes.  It cannot
 // fail and it does not need to: a counter past 2^32 is refused by
-// `apply_into` BEFORE it writes, so a caller that checks its results
+// `apply_into` before it writes, so a caller that checks its results
 // never advances past the ceiling, and one that ignores them has
 // already been told.
 //
@@ -135,7 +149,7 @@ pub fn keystream_into(st: Cc20State, n: Int, mut dst: Cursor) -> Result<Int, Cc2
 //     println("${chacha20.counter(cc20aead.advance(st, 65))}")   // 3
 // ```
 pub fn advance(st: Cc20State, bytes_done: Int) -> Cc20State []
-    todo("chacha20-nv.cc20aead.advance")
+    chacha20.with_counter(st, chacha20.counter(st) + blocks_for(bytes_done))
 
 // How many blocks `n` bytes consume: `ceil(n / 64)`.
 //
@@ -150,22 +164,27 @@ pub fn advance(st: Cc20State, bytes_done: Int) -> Cc20State []
 //     println("${cc20aead.blocks_for(65)}")        // 2
 // ```
 pub fn blocks_for(n: Int) -> Int []
-    todo("chacha20-nv.cc20aead.blocks_for")
+    if n <= 0
+        0
+    else
+        (n + chacha20.CC20_BLOCK_BYTES - 1) / chacha20.CC20_BLOCK_BYTES
 
 // ── The one-time key ─────────────────────────────────────────────────
 
 // The Poly1305 key for one AEAD message: the first 32 bytes of the
-// ChaCha20 keystream at counter ZERO, written into `out`.
+// ChaCha20 keystream at counter zero, written into `out`.
 //
 // RFC 8439 § 2.6.  It is public because it is the step a reader most
 // needs to see to believe the one-message rule: the key is a function
-// of the ChaCha20 key AND the nonce, so a fresh nonce is a fresh
-// Poly1305 key, and a REPEATED nonce is a repeated one — which is how
+// of the ChaCha20 key and the nonce, so a fresh nonce is a fresh
+// Poly1305 key, and a repeated nonce is a repeated one — which is how
 // a nonce reuse stops being "two plaintexts leak their XOR" and
 // becomes "the authentication key is recoverable and anything can be
 // forged".
 //
-// `out` must be at least 32 bytes and comes back.
+// The answer is a copy of `out` with the 32 key bytes at offset 0 and the
+// rest of `out` after them; `out` itself is not modified.  An `out`
+// shorter than 32 bytes is extended with zero bytes.
 //
 // ```novo
 // use std.bytes
@@ -176,7 +195,11 @@ pub fn blocks_for(n: Int) -> Int []
 //     println("${bytes.len(k)}")                   // 32
 // ```
 pub fn poly_key_for(key: Bytes, nonce: Bytes, out: Bytes) -> Bytes []
-    todo("chacha20-nv.cc20aead.poly_key_for")
+    let b = chacha20.block(cc20bytes.state_from(key, nonce, 0))
+    var buf = writable(out, POLY_KEY_BYTES)
+    for i in 0..8
+        bytes.set_u32_le(buf, 4 * i, chacha20.block_word(b, i))
+    buf
 
 // ── The AEAD ─────────────────────────────────────────────────────────
 
@@ -192,7 +215,7 @@ pub fn poly_key_for(key: Bytes, nonce: Bytes, out: Bytes) -> Bytes []
 //     println("${cc20aead.seal_len(114)}")         // 130
 // ```
 pub fn seal_len(plaintext_len: Int) -> Int []
-    todo("chacha20-nv.cc20aead.seal_len")
+    plaintext_len + CC20P_TAG_BYTES
 
 // How many bytes `open` writes for a ciphertext of `n`: `n - 16`, or
 // `Cc20CiphertextTooShort` below 16.
@@ -206,20 +229,23 @@ pub fn seal_len(plaintext_len: Int) -> Int []
 //         Err(_) => println("too short")
 // ```
 pub fn open_len(ciphertext_len: Int) -> Result<Int, Cc20Error> []
-    todo("chacha20-nv.cc20aead.open_len")
+    if ciphertext_len < CC20P_TAG_BYTES
+        Err(Cc20CiphertextTooShort(ciphertext_len, CC20P_TAG_BYTES))
+    else
+        Ok(ciphertext_len - CC20P_TAG_BYTES)
 
 // Seal `plaintext` under `key` and `nonce` with `aad` authenticated
 // but not encrypted: the ciphertext followed by its 16-byte tag,
 // written at `dst`'s position, and the total count back.
 //
-// RFC 8439 § 2.8.  The tag is APPENDED rather than returned separately
+// RFC 8439 § 2.8.  The tag is appended rather than returned separately
 // because that is the layout every peer implementation writes and
 // every wire format expects; a caller that wants them apart slices the
 // last 16 bytes off.
 //
-// THE NONCE IS THE CALLER'S AND IT MUST NEVER REPEAT under one key.
+// The nonce is the caller's and it must never repeat under one key.
 // There is no counter in this package that could stop you, and no
-// `[rand]` row that could pick one — a `core` package has neither.
+// `[rand]` effect that could pick one — a `core` package has neither.
 // The two disciplines that work are a monotonic message counter, and a
 // nonce derived from a random one per file the way age-nv's STREAM
 // does; the README states both.
@@ -230,19 +256,21 @@ pub fn open_len(ciphertext_len: Int) -> Result<Int, Cc20Error> []
 //
 // fn main() [io]
 //     var c = bytes.cursor_le(bytes.zeros(cc20aead.seal_len(3)))
-//     match cc20aead.seal(bytes.zeros(32), bytes.zeros(12), bytes.zeros(0), bytes.from_str("abc"), c)
+//     match cc20aead.seal(bytes.zeros(32), bytes.zeros(12), bytes.zeros(0), bytes.from_str("abc"), var c)
 //         Ok(n)  => println("${n}")                // 19
 //         Err(_) => println("refused")
 // ```
 pub fn seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes,
-            mut dst: Cursor) -> Result<Int, Cc20Error> []
-    todo("chacha20-nv.cc20aead.seal")
+            var dst: Cursor) -> Result<Int, Cc20Error> []
+    match refusal(key, nonce)
+        Some(e) => Err(e)
+        None    => seal_checked(key, nonce, aad, plaintext, var dst)
 
-// Open `ciphertext` — the sealed bytes WITH their trailing tag — under
+// Open `ciphertext` — the sealed bytes with their trailing tag — under
 // `key` and `nonce` with `aad`, writing the plaintext at `dst`'s
 // position and answering the count.
 //
-// THE TAG IS CHECKED BEFORE ANYTHING IS WRITTEN.  On
+// The tag is checked before anything is written.  On
 // `Cc20TagMismatch`, `dst` is untouched and the error carries nothing
 // — there is exactly one bit a caller may learn from a failed open,
 // and a partial plaintext beside an `Err` is a buffer somebody will
@@ -255,13 +283,15 @@ pub fn seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes,
 //
 // fn main() [io]
 //     var c = bytes.cursor_le(bytes.zeros(3))
-//     match cc20aead.open(bytes.zeros(32), bytes.zeros(12), bytes.zeros(0), bytes.zeros(19), c)
+//     match cc20aead.open(bytes.zeros(32), bytes.zeros(12), bytes.zeros(0), bytes.zeros(19), var c)
 //         Ok(n)  => println("${n}")
 //         Err(_) => println("not authentic")
 // ```
 pub fn open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes,
-            mut dst: Cursor) -> Result<Int, Cc20Error> []
-    todo("chacha20-nv.cc20aead.open")
+            var dst: Cursor) -> Result<Int, Cc20Error> []
+    match refusal(key, nonce)
+        Some(e) => Err(e)
+        None    => open_checked(key, nonce, aad, ciphertext, var dst)
 
 // ── The pieces, for a caller building its own construction ───────────
 
@@ -277,7 +307,9 @@ pub fn open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes,
 // disagrees with its peer and the symptom is a tag mismatch with no
 // location.
 //
-// `out` must be at least 16 bytes and comes back.
+// The answer is a copy of `out` with the 16 tag bytes at offset 0 and the
+// rest of `out` after them; `out` itself is not modified.  An `out`
+// shorter than 16 bytes is extended with zero bytes.
 //
 // ```novo
 // use std.bytes
@@ -288,16 +320,32 @@ pub fn open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes,
 //     println("${bytes.len(t)}")                   // 16
 // ```
 pub fn mac_aead(poly_key: Bytes, aad: Bytes, ciphertext: Bytes, out: Bytes) -> Bytes []
-    todo("chacha20-nv.cc20aead.mac_aead")
+    var st = cc20bytes.poly_from(poly_key)
+    let aad_len = bytes.len(aad)
+    let ct_len = bytes.len(ciphertext)
+    var off = 0
+    while off < aad_len
+        st = poly1305.absorb(st, cc20bytes.chunk_at(aad, off))
+        off = off + poly1305.POLY1305_BLOCK_BYTES
+    off = 0
+    while off < ct_len
+        st = poly1305.absorb(st, cc20bytes.chunk_at(ciphertext, off))
+        off = off + poly1305.POLY1305_BLOCK_BYTES
+    st = poly1305.absorb_lengths(st, aad_len, ct_len)
+    let tag = poly1305.tag(st)
+    var buf = writable(out, CC20P_TAG_BYTES)
+    for i in 0..4
+        bytes.set_u32_le(buf, 4 * i, poly1305.chunk_word(tag, i))
+    buf
 
 // Whether two tags are equal, in time that does not depend on where
 // they differ.
 //
-// crypto-nv's `digest.ct_eq` under this package's name, and the ONLY
+// Crypto-nv's `digest.ct_eq` under this package's name, and the only
 // comparison in the package.  It is re-exported rather than
 // reimplemented on purpose: a tag comparison that returns early is the
 // classic AEAD forgery oracle, and there should be one such loop on
-// the grid for a reviewer to read rather than one per package.
+// the registry for a reviewer to read rather than one per package.
 //
 // Buffers of different lengths answer `false`, which is not a timing
 // leak: a length is not a secret here.
@@ -310,4 +358,96 @@ pub fn mac_aead(poly_key: Bytes, aad: Bytes, ciphertext: Bytes, out: Bytes) -> B
 //     println("${cc20aead.tag_matches(bytes.zeros(16), bytes.zeros(16))}")   // true
 // ```
 pub fn tag_matches(a: Bytes, b: Bytes) -> Bool []
-    todo("chacha20-nv.cc20aead.tag_matches")
+    digest.ct_eq(a, b)
+
+// ── Internals ────────────────────────────────────────────────────────
+
+// The Poly1305 key, in bytes.
+const POLY_KEY_BYTES = 32
+
+// `a` if it is a refusal, else `b`.
+fn first(a: ?Cc20Error, b: ?Cc20Error) -> ?Cc20Error
+    match a
+        Some(e) => Some(e)
+        None    => b
+
+// The first refusal a key and a nonce earn, if any.
+fn refusal(key: Bytes, nonce: Bytes) -> ?Cc20Error
+    first(cc20bytes.check_key(key), cc20bytes.check_nonce(nonce))
+
+// A refusal when `n` bytes would take a block counter that starts at
+// `counter` past 2^32.  The limit it carries is the bytes left before
+// that: 274877906880 for a counter of 1, the standard's ceiling.
+fn too_long(n: Int, counter: Int) -> ?Cc20Error
+    let limit = (chacha20.CC20_COUNTER_MODULUS - counter) * chacha20.CC20_BLOCK_BYTES
+    if n > limit
+        Some(Cc20MessageTooLong(n, limit))
+    else
+        None
+
+// A refusal when a call needs `want` bytes and `room` are left.
+fn too_small(want: Int, room: Int) -> ?Cc20Error
+    if want > room
+        Some(Cc20OutputTooSmall(want, room))
+    else
+        None
+
+// A refusal when `total` bytes are too few to hold a tag.
+fn too_short(total: Int) -> ?Cc20Error
+    if total < CC20P_TAG_BYTES
+        Some(Cc20CiphertextTooShort(total, CC20P_TAG_BYTES))
+    else
+        None
+
+// The size refusal for a plaintext of `n` bytes and `room` bytes in the
+// caller's buffer, if any.
+fn seal_refusal(n: Int, room: Int) -> ?Cc20Error
+    first(too_long(n, 1), too_small(seal_len(n), room))
+
+// The size refusal for a ciphertext of `total` bytes and `room` bytes in
+// the caller's buffer, if any.
+fn open_refusal(total: Int, room: Int) -> ?Cc20Error
+    let n = total - CC20P_TAG_BYTES
+    first(too_short(total), first(too_long(n, 1), too_small(n, room)))
+
+// `seal` for a key and a nonce of the right widths.  Every refusal
+// is decided before the first byte is written.
+fn seal_checked(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes,
+                var dst: Cursor) -> Result<Int, Cc20Error>
+    let n = bytes.len(plaintext)
+    match seal_refusal(n, dst.remaining())
+        Some(e) => Err(e)
+        None    =>
+            var tmp = bytes.cursor_le(bytes.zeros(n))
+            apply_into(cc20bytes.state_from(key, nonce, 1), plaintext, var tmp)!
+            let ct = tmp.finish()
+            let pk = poly_key_for(key, nonce, bytes.zeros(POLY_KEY_BYTES))
+            let tag = mac_aead(pk, aad, ct, bytes.zeros(CC20P_TAG_BYTES))
+            dst.put_bytes(ct)
+            dst.put_bytes(tag)
+            Ok(n + CC20P_TAG_BYTES)
+
+// `open` for a key and a nonce of the right widths.  The tag is
+// compared before the first plaintext byte is written.
+fn open_checked(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes,
+                var dst: Cursor) -> Result<Int, Cc20Error>
+    let total = bytes.len(ciphertext)
+    match open_refusal(total, dst.remaining())
+        Some(e) => Err(e)
+        None    =>
+            let n = total - CC20P_TAG_BYTES
+            let body = bytes.slice(ciphertext, 0, n)
+            let pk = poly_key_for(key, nonce, bytes.zeros(POLY_KEY_BYTES))
+            let want = mac_aead(pk, aad, body, bytes.zeros(CC20P_TAG_BYTES))
+            if tag_matches(want, bytes.slice(ciphertext, n, total))
+                apply_into(cc20bytes.state_from(key, nonce, 1), body, var dst)
+            else
+                Err(Cc20TagMismatch)
+
+// A writable buffer of at least `n` bytes holding `out`; `out` itself
+// is never modified.
+fn writable(out: Bytes, n: Int) -> Bytes
+    if bytes.len(out) >= n
+        bytes.clone(out)
+    else
+        out + bytes.zeros(n - bytes.len(out))

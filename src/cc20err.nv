@@ -1,15 +1,12 @@
 // cc20err.nv — one error type for the whole package.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
-// TWO KINDS OF REFUSAL, AND ONLY ONE OF THEM IS INTERESTING.  Most of
+// Two kinds of refusal, and only one of them is interesting.  Most of
 // the variants below are a caller's own mistake — a key of the wrong
 // width, an output buffer too small, a message past the counter's
 // ceiling — and every one of them carries the numbers, so the message
 // a log shows names what was wrong rather than that something was.
 //
-// `Cc20TagMismatch` is the other kind and it carries NOTHING on
+// `Cc20TagMismatch` is the other kind and it carries nothing on
 // purpose.  There is exactly one thing a caller may learn from a
 // failed `open` — that it failed — and a variant with a position, a
 // byte count or a partial plaintext in it would be handing an attacker
@@ -37,7 +34,7 @@ pub enum Cc20Error
     // ceiling; a caller with more data than that needs a second nonce,
     // which is what age-nv's STREAM chunking does.
     Cc20MessageTooLong(got: Int, limit: Int)
-    // The tag did not match.  NOTHING ELSE IS SAID, and nothing was
+    // The tag did not match.  Nothing else is said, and nothing was
     // written to the caller's buffer.
     Cc20TagMismatch
 
@@ -57,7 +54,19 @@ pub enum Cc20Error
 // ```
 impl Error for Cc20Error
     fn message(self) -> Str
-        todo("chacha20-nv.cc20err.Cc20Error.message")
+        match self
+            Cc20KeyLengthWrong(got, want)     =>
+                "the key is ${got} bytes, want ${want}"
+            Cc20NonceLengthWrong(got, want)   =>
+                "the nonce is ${got} bytes, want ${want}"
+            Cc20OutputTooSmall(want, have)    =>
+                "the output buffer has ${have} bytes left, want ${want}"
+            Cc20CiphertextTooShort(got, want) =>
+                "the ciphertext is ${got} bytes, want at least ${want} for the tag"
+            Cc20MessageTooLong(got, limit)    =>
+                "the message is ${got} bytes, the limit under one key and nonce is ${limit}"
+            Cc20TagMismatch                   =>
+                "the tag does not match"
 
 // The same sentence as `message`, as a free function, for a caller
 // that has an error value rather than a `Result` to call `.message()`
@@ -70,7 +79,7 @@ impl Error for Cc20Error
 //     println(cc20err.describe(Cc20KeyLengthWrong(16, 32)))
 // ```
 pub fn describe(e: Cc20Error) -> Str []
-    todo("chacha20-nv.cc20err.describe")
+    e.message()
 
 // Whether an error means "this ciphertext is not authentic" as opposed
 // to "this call was made wrong".
@@ -88,4 +97,6 @@ pub fn describe(e: Cc20Error) -> Str []
 //     println("${cc20err.is_authentication_failure(Cc20TagMismatch)}")   // true
 // ```
 pub fn is_authentication_failure(e: Cc20Error) -> Bool []
-    todo("chacha20-nv.cc20err.is_authentication_failure")
+    match e
+        Cc20TagMismatch => true
+        _               => false

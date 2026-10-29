@@ -1,10 +1,7 @@
 // chacha20.nv — the ChaCha20 state and its block function, in word
 // algebra with no `Bytes` and no `Str` anywhere in the module.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
-// THIS IS THE HALF THAT RUNS ON A DEVICE.  Everything here is a
+// This is the half that runs on a device.  Everything here is a
 // `@value` struct, an inline `[Int; 16]`, `bits.*` and
 // `int.wrapping_add` — the set `@tier(embedded)` admits — so a BLE
 // peripheral or a hardware wallet drives the cipher with its arena
@@ -12,7 +9,7 @@
 // split is crypto-nv's: `sha256_core` beside `hashing`, for the same
 // reason and with the same shape.
 //
-// WHY THE KEY IS NOT A TYPE.  RFC 8439's key is thirty-two bytes and
+// Why the key is not a type.  RFC 8439's key is thirty-two bytes and
 // nothing else, and a `Cc20Key` wrapping them would buy a caller one
 // thing — a refusal for the wrong width — which is exactly what a
 // `@value` constructor cannot return (SPEC § 14.5 keeps an unboxed
@@ -20,29 +17,29 @@
 // a function that answers `?Cc20Error` before the state is built, and
 // the state itself is the sixteen words the standard describes.
 //
-// WORDS ARE `Int`, NOT `u32`.  A word here is an `Int` carrying a
+// Words are `Int`, not `u32`.  A word here is an `Int` carrying a
 // 32-bit pattern kept in 0 ..= 2^32-1; `mask32` re-imposes that after
 // every addition, the way crypto-nv's `word` module does.  Two 32-bit
 // addends sum to less than 2^33, so the addition itself never traps
 // (SPEC § 13.2) and only the result needs masking.
 //
-// WHAT IS CONSTANT TIME HERE, in one sentence each, because a crypto
+// What is constant time here, in one sentence each, because a crypto
 // package that does not say is a crypto package a reviewer cannot use:
 //
 //   * `block`, `quarter_round` and `double_round` are constant time
-//     by construction — addition, XOR and rotation by a CONSTANT
+//     by construction — addition, XOR and rotation by a constant
 //     amount, no branch on a key bit, no table lookup, no data-dependent
 //     index.  That is ChaCha20's whole design argument against AES in
 //     software, and it is why this package exists for a core with no
 //     AES instructions.
 //   * `hchacha20` is the same rounds and so is the same claim.
 //   * `state_word`, `block_word` and `block_byte` index an inline
-//     array with an index the CALLER chose.  They are constant time
+//     array with an index the caller chose.  They are constant time
 //     with respect to the key; they are not constant time with respect
 //     to `i`, and nothing in this package passes a secret as `i`.
-//   * Nothing here compares anything.  The tag comparison is
-//     `cc20aead.tag_matches`, which is crypto-nv's `digest.ct_eq`, and
-//     that is the only comparison in the package.
+//   * Nothing in this module compares anything.  The tag comparisons
+//     are `cc20aead.tag_matches`, which is crypto-nv's `digest.ct_eq`,
+//     and `poly1305.chunk_eq` for a device.
 
 // ── Sizes ────────────────────────────────────────────────────────────
 
@@ -115,7 +112,7 @@ struct Cc20State
 pub @value
 struct Cc20Block
     // The sixteen words, in the order they serialise: word `i` is
-    // bytes `4*i .. 4*i+3`, LITTLE-endian.
+    // bytes `4*i .. 4*i+3`, little-endian.
     w: [Int; 16]
 
 // The eight-word subkey HChaCha20 derives, which is what makes
@@ -137,7 +134,7 @@ pub @value
 struct Cc20Sub
     // Words 0..3 and 12..15 of the finished HChaCha20 state, in that
     // order — RFC draft-irtf-cfrg-xchacha § 2.2's selection, which is
-    // deliberately NOT the words a normal block would feed forward.
+    // deliberately not the words a normal block would feed forward.
     w: [Int; 8]
 
 // ── Building a state ─────────────────────────────────────────────────
@@ -150,7 +147,7 @@ struct Cc20Sub
 // assembling a `Bytes` it has no allocator for.  `cc20bytes.state_from`
 // is the same thing for a host that has the key as bytes.
 //
-// A ZERO KEY IS A VALID STATE and encrypts perfectly happily, which is
+// A zero key IS a valid state and encrypts perfectly happily, which is
 // why this is named for what it is rather than called `new`: nothing
 // here checks that a caller filled it in.
 //
@@ -162,11 +159,12 @@ struct Cc20Sub
 // ```
 pub @tier(embedded)
 fn zero_state() -> Cc20State []
-    todo("chacha20-nv.chacha20.zero_state")
+    Cc20State { w: [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
 
 // The state with key word `i` — 0 ..= 7 — replaced.
 //
-// `i` outside the range returns the state UNCHANGED rather than
+// `i` outside the range returns the state unchanged rather than
 // trapping, because this is the device path and a `@value` function
 // has nowhere to put a refusal; a caller that wants the check has a
 // constant for the width.  `w` is masked to 32 bits.
@@ -180,15 +178,20 @@ fn zero_state() -> Cc20State []
 // ```
 pub @tier(embedded)
 fn with_key_word(st: Cc20State, i: Int, w: Int) -> Cc20State []
-    todo("chacha20-nv.chacha20.with_key_word")
+    if i < 0 or i >= CC20_KEY_WORDS
+        st
+    else
+        var r = st
+        r.store(4 + i, w)
+        r
 
 // The state with nonce word `i` — 0 ..= 2 — replaced.
 //
-// THE NONCE IS NEVER THIS PACKAGE'S TO CHOOSE.  A repeated nonce under
+// The nonce is never this package's to choose.  A repeated nonce under
 // one key destroys ChaCha20-Poly1305 completely: two ciphertexts XOR to
 // the XOR of their plaintexts, and the Poly1305 key is recoverable from
 // two tags, so an attacker can forge. There is no counter hidden in
-// this package that would stop that, and there is no `[rand]` row that
+// this package that would stop that, and there is no `[rand]` effect that
 // could pick one — a `core` package has neither. The caller owns the
 // nonce discipline, and the README names the two that work.
 //
@@ -201,7 +204,12 @@ fn with_key_word(st: Cc20State, i: Int, w: Int) -> Cc20State []
 // ```
 pub @tier(embedded)
 fn with_nonce_word(st: Cc20State, i: Int, w: Int) -> Cc20State []
-    todo("chacha20-nv.chacha20.with_nonce_word")
+    if i < 0 or i >= CC20_NONCE_WORDS
+        st
+    else
+        var r = st
+        r.store(13 + i, w)
+        r
 
 // The state with the block counter set to `n`, masked to 32 bits.
 //
@@ -219,7 +227,9 @@ fn with_nonce_word(st: Cc20State, i: Int, w: Int) -> Cc20State []
 // ```
 pub @tier(embedded)
 fn with_counter(st: Cc20State, n: Int) -> Cc20State []
-    todo("chacha20-nv.chacha20.with_counter")
+    var r = st
+    r.store(12, n)
+    r
 
 // The block counter, word 12.
 //
@@ -231,9 +241,9 @@ fn with_counter(st: Cc20State, n: Int) -> Cc20State []
 // ```
 pub @tier(embedded)
 fn counter(st: Cc20State) -> Int []
-    todo("chacha20-nv.chacha20.counter")
+    st.w[12]
 
-// The state for the next block: the counter plus one, WRAPPING at
+// The state for the next block: the counter plus one, wrapping at
 // 2^32.
 //
 // It wraps rather than trapping because the standard's counter is a
@@ -253,7 +263,9 @@ fn counter(st: Cc20State) -> Int []
 // ```
 pub @tier(embedded)
 fn next_block_state(st: Cc20State) -> Cc20State []
-    todo("chacha20-nv.chacha20.next_block_state")
+    var r = st
+    r.store(12, st.w[12] + 1)
+    r
 
 // State word `i`, 0 ..= 15, or 0 outside that range.
 //
@@ -265,14 +277,17 @@ fn next_block_state(st: Cc20State) -> Cc20State []
 // ```
 pub @tier(embedded)
 fn state_word(st: Cc20State, i: Int) -> Int []
-    todo("chacha20-nv.chacha20.state_word")
+    if i < 0 or i >= CC20_STATE_WORDS
+        0
+    else
+        st.w[i]
 
 // ── The rounds ───────────────────────────────────────────────────────
 
 // One quarter round over the four state words named by `a`, `b`, `c`
 // and `d` (RFC 8439 § 2.1).
 //
-// PUBLIC because it is the one function RFC 8439 gives a test vector
+// Public because it is the one function RFC 8439 gives a test vector
 // for on its own (§ 2.1.1), and an implementation that gets the
 // quarter round right gets everything else right by induction.  A
 // caller has no other use for it.
@@ -288,7 +303,12 @@ fn state_word(st: Cc20State, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn quarter_round(st: Cc20State, a: Int, b: Int, c: Int, d: Int) -> Cc20State []
-    todo("chacha20-nv.chacha20.quarter_round")
+    if a < 0 or a > 15 or b < 0 or b > 15 or c < 0 or c > 15 or d < 0 or d > 15
+        st
+    else
+        var r = st
+        r.quarter(a, b, c, d)
+        r
 
 // One double round: the four column rounds, then the four diagonal
 // ones (RFC 8439 § 2.3.1).
@@ -305,7 +325,9 @@ fn quarter_round(st: Cc20State, a: Int, b: Int, c: Int, d: Int) -> Cc20State []
 // ```
 pub @tier(embedded)
 fn double_round(st: Cc20State) -> Cc20State []
-    todo("chacha20-nv.chacha20.double_round")
+    var r = st
+    r.double()
+    r
 
 // The block function: ten double rounds over a copy of the state, then
 // the original state added back in word by word (RFC 8439 § 2.3).
@@ -314,7 +336,7 @@ fn double_round(st: Cc20State) -> Cc20State []
 // permutation a holder of the output could invert, and it is the one
 // step a port most often drops.
 //
-// THE ENTRY POINT FOR A DEVICE.  Everything it touches is admitted at
+// The entry point for a device.  Everything it touches is admitted at
 // `@tier(embedded)`, so firmware holding a message in a
 // `static [u8; N]` XORs `block_byte` over it with the heap untouched.
 // The counter does not move: `next_block_state` is a separate call, so
@@ -329,7 +351,13 @@ fn double_round(st: Cc20State) -> Cc20State []
 // ```
 pub @tier(embedded)
 fn block(st: Cc20State) -> Cc20Block []
-    todo("chacha20-nv.chacha20.block")
+    var x = st
+    for _ in 0..10
+        x.double()
+    var out = Cc20Block { w: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    for i in 0..16
+        out.store(i, x.w[i] + st.w[i])
+    out
 
 // Keystream word `i`, 0 ..= 15, or 0 outside that range.
 //
@@ -342,14 +370,17 @@ fn block(st: Cc20State) -> Cc20Block []
 // ```
 pub @tier(embedded)
 fn block_word(b: Cc20Block, i: Int) -> Int []
-    todo("chacha20-nv.chacha20.block_word")
+    if i < 0 or i >= CC20_STATE_WORDS
+        0
+    else
+        b.w[i]
 
 // Keystream byte `i`, 0 ..= 63, or 0 outside that range.
 //
-// THE IN-PLACE ENCRYPTION PRIMITIVE, and the reason the block is
+// The in-place encryption primitive, and the reason the block is
 // returned rather than written: a device XORs this into a buffer it
 // already owns, one byte at a time, and never holds a second copy of
-// the plaintext.  Word `i / 4` serialised LITTLE-endian, so byte 0 is
+// the plaintext.  Word `i / 4` serialised little-endian, so byte 0 is
 // the low byte of word 0.
 //
 // ```novo
@@ -361,12 +392,15 @@ fn block_word(b: Cc20Block, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn block_byte(b: Cc20Block, i: Int) -> Int []
-    todo("chacha20-nv.chacha20.block_byte")
+    if i < 0 or i >= CC20_BLOCK_BYTES
+        0
+    else
+        (b.w[i / 4] >>> (i % 4 * 8)) & 0xFF
 
 // ── HChaCha20 ────────────────────────────────────────────────────────
 
 // The HChaCha20 subkey of a state: twenty rounds, and then words 0..3
-// and 12..15 taken WITHOUT the feed-forward addition.
+// and 12..15 taken without the feed-forward addition.
 //
 // The missing addition is the whole of the construction.  A block
 // feeds the input state back in, which is what stops the output being
@@ -376,7 +410,7 @@ fn block_byte(b: Cc20Block, i: Int) -> Int []
 // the key words.  An implementation that reuses `block` and then picks
 // eight words out of it is wrong, and this is the note that says so.
 //
-// The caller puts the key in words 4..11 and the FIRST SIXTEEN BYTES of
+// The caller puts the key in words 4..11 and the first sixteen bytes of
 // a 24-byte nonce in words 12..15; `cc20x.subkey` is that, spelled for
 // a host with the nonce as bytes.
 //
@@ -388,7 +422,10 @@ fn block_byte(b: Cc20Block, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn hchacha20(st: Cc20State) -> Cc20Sub []
-    todo("chacha20-nv.chacha20.hchacha20")
+    var x = st
+    for _ in 0..10
+        x.double()
+    Cc20Sub { w: [x.w[0], x.w[1], x.w[2], x.w[3], x.w[12], x.w[13], x.w[14], x.w[15]] }
 
 // Subkey word `i`, 0 ..= 7, or 0 outside that range.
 //
@@ -401,7 +438,10 @@ fn hchacha20(st: Cc20State) -> Cc20Sub []
 // ```
 pub @tier(embedded)
 fn sub_word(s: Cc20Sub, i: Int) -> Int []
-    todo("chacha20-nv.chacha20.sub_word")
+    if i < 0 or i >= CC20_KEY_WORDS
+        0
+    else
+        s.w[i]
 
 // The state whose key is a subkey: words 4..11 from `s`, the counter
 // and the nonce left zero.
@@ -419,4 +459,68 @@ fn sub_word(s: Cc20Sub, i: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn state_from_sub(s: Cc20Sub) -> Cc20State []
-    todo("chacha20-nv.chacha20.state_from_sub")
+    var r = zero_state()
+    for i in 0..8
+        r.store(4 + i, s.w[i])
+    r
+
+// ── Internals ────────────────────────────────────────────────────────
+
+// Reduce to the 32-bit pattern a word carries.  Two 32-bit addends sum
+// to less than 2^33, so the addition cannot trap and only the result
+// needs this.
+@tier(embedded)
+fn mask32(x: Int) -> Int
+    x & 0xFFFFFFFF
+
+// Rotate a 32-bit word left by `n`, 1 ..= 31.
+@tier(embedded)
+fn rotl32(x: Int, n: Int) -> Int
+    mask32((x << n) | (x >>> (32 - n)))
+
+impl Cc20State
+    // Word `i`, 0 ..= 15, replaced by `v` masked to 32 bits.  The
+    // caller has checked the index.
+    @tier(embedded)
+    fn store(var self, i: Int, v: Int)
+        self.w[i] = mask32(v)
+
+    // The quarter round of RFC 8439 section 2.1 over words `a`, `b`,
+    // `c` and `d`.
+    @tier(embedded)
+    fn quarter(var self, a: Int, b: Int, c: Int, d: Int)
+        var xa = self.w[a]
+        var xb = self.w[b]
+        var xc = self.w[c]
+        var xd = self.w[d]
+        xa = mask32(xa + xb)
+        xd = rotl32(xd ^ xa, 16)
+        xc = mask32(xc + xd)
+        xb = rotl32(xb ^ xc, 12)
+        xa = mask32(xa + xb)
+        xd = rotl32(xd ^ xa, 8)
+        xc = mask32(xc + xd)
+        xb = rotl32(xb ^ xc, 7)
+        self.w[a] = xa
+        self.w[b] = xb
+        self.w[c] = xc
+        self.w[d] = xd
+
+    // Four column rounds, then four diagonal rounds (RFC 8439
+    // section 2.3.1).
+    @tier(embedded)
+    fn double(var self)
+        self.quarter(0, 4, 8, 12)
+        self.quarter(1, 5, 9, 13)
+        self.quarter(2, 6, 10, 14)
+        self.quarter(3, 7, 11, 15)
+        self.quarter(0, 5, 10, 15)
+        self.quarter(1, 6, 11, 12)
+        self.quarter(2, 7, 8, 13)
+        self.quarter(3, 4, 9, 14)
+
+impl Cc20Block
+    // Word `i`, 0 ..= 15, replaced by `v` masked to 32 bits.
+    @tier(embedded)
+    fn store(var self, i: Int, v: Int)
+        self.w[i] = mask32(v)
