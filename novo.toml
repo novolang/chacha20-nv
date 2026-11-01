@@ -33,4 +33,5 @@ novo        = ">= 0.22.0"
 # crypto-nv supplies `digest.ct_eq`, the constant-time byte comparison
 # that `cc20aead.open` uses to check a Poly1305 tag.  Nothing else is
 # taken from it: this package hashes nothing.
-crypto-nv = "^0.1"
+# TEMP path: flip to ^0.1.8 when crypto-nv 0.1.8 is published
+crypto-nv = { path = "../../novo/orbit/crypto-nv" }
