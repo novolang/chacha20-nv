@@ -5,6 +5,14 @@ All notable changes to chacha20-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.2 — 2026-12-02
+
+### Changed
+
+- Internal: the quarter round calls `bits.rotate_left32` in place of the private `rotl32`, whose body was two shifts, an or and a mask. The program of `tests/embedded_probe.nv` for `nrf52-qemu` is 16 bytes smaller (text 13,848 B before, 13,832 B after). No public signature and no answer changed.
+
+This release requires novo 0.26.10 or later.
+
 ## 0.1.1 — 2026-11-03
 
 This release requires novo 0.23.0 or later.

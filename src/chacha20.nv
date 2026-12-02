@@ -473,11 +473,6 @@ fn state_from_sub(s: Cc20Sub) -> Cc20State []
 fn mask32(x: Int) -> Int
     x & 0xFFFFFFFF
 
-// Rotate a 32-bit word left by `n`, 1 ..= 31.
-@tier(embedded)
-fn rotl32(x: Int, n: Int) -> Int
-    mask32((x << n) | (x >>> (32 - n)))
-
 impl Cc20State
     // Word `i`, 0 ..= 15, replaced by `v` masked to 32 bits.  The
     // caller has checked the index.
@@ -494,13 +489,13 @@ impl Cc20State
         var xc = self.w[c]
         var xd = self.w[d]
         xa = mask32(xa + xb)
-        xd = rotl32(xd ^ xa, 16)
+        xd = bits.rotate_left32(xd ^ xa, 16)
         xc = mask32(xc + xd)
-        xb = rotl32(xb ^ xc, 12)
+        xb = bits.rotate_left32(xb ^ xc, 12)
         xa = mask32(xa + xb)
-        xd = rotl32(xd ^ xa, 8)
+        xd = bits.rotate_left32(xd ^ xa, 8)
         xc = mask32(xc + xd)
-        xb = rotl32(xb ^ xc, 7)
+        xb = bits.rotate_left32(xb ^ xc, 7)
         self.w[a] = xa
         self.w[b] = xb
         self.w[c] = xc

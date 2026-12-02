@@ -1,6 +1,6 @@
 [package]
 name        = "chacha20-nv"
-version     = "0.1.1"
+version     = "0.1.2"
 description = "RFC 8439's ChaCha20, Poly1305 and ChaCha20-Poly1305, and XChaCha20-Poly1305 with a 24-byte nonce.  The block function and the one-time authenticator are 32-bit word algebra on @value structs that a device holds in its own frame; the AEAD seals into and opens from a caller's buffer and compares tags in constant time.  The stream cipher for a core with no AES instructions."
 license     = "Apache-2.0"
 stability   = "experimental"
@@ -21,7 +21,7 @@ category    = "crypto"
 tags        = ["chacha20", "poly1305", "aead", "xchacha20", "rfc-8439", "stream-cipher", "crypto", "embedded"]
 repository  = "https://github.com/novolang/chacha20-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.23.0"
+novo        = ">= 0.26.10"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
